@@ -1,0 +1,463 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import WaxwaneKit
+
+private final class SecondaryClaudeActions: ClaudeAccountActions {
+    private let recorded = Mutex<[String]>([])
+    private let failure: WaxwaneError?
+    private let threshold: Int
+
+    init(failure: WaxwaneError? = nil, threshold: Int = 90) {
+        self.failure = failure
+        self.threshold = threshold
+    }
+
+    var events: [String] { recorded.withLock { $0 } }
+
+    private func record(_ event: String) throws {
+        recorded.withLock { $0.append(event) }
+        if let failure { throw failure }
+    }
+
+    func switchTo(number: Int) async throws {}
+    func rotate(_ s: SwitchStrategy) async throws {}
+    func addCurrentLogin() async throws { try record("addCurrentLogin") }
+    func addSetupToken(_ token: String, email: String?) async throws {
+        try record("addSetupToken(\(token), \(email ?? "nil"))")
+    }
+    func remove(number: Int) async throws {}
+    func setAlias(number: Int, alias: String?) async throws {}
+    func setDisabled(number: Int, _ disabled: Bool) async throws {}
+    func autoSwitchThreshold() async throws -> Int { threshold }
+    func setAutoSwitchThreshold(_ pct: Int) async throws { try record("setThreshold(\(pct))") }
+}
+
+private final class SecondaryLoginItem: LoginItemControlling {
+    private let state = Mutex((enabled: false, calls: [Bool]()))
+    private let fails: Bool
+
+    init(fails: Bool = false) { self.fails = fails }
+
+    var calls: [Bool] { state.withLock { $0.calls } }
+    var isEnabled: Bool { state.withLock { $0.enabled } }
+
+    func setEnabled(_ on: Bool) throws {
+        state.withLock { $0.calls.append(on) }
+        if fails { throw WaxwaneError.commandFailed(command: "login item", message: "denied") }
+        state.withLock { $0.enabled = on }
+    }
+}
+
+private func secondaryAccount(_ agent: Agent, _ id: AccountID, email: String?) -> Account {
+    Account(id: id, agent: agent, displayName: email ?? "x", email: email)
+}
+
+private func tempURL(_ name: String) -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "waxwane-secondary-\(UUID().uuidString)/\(name)")
+}
+
+private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-switch: on"
+private let secondaryLegacyOff = "Menu bar service is not installed."
+
+@MainActor
+@Suite(.timeLimit(.minutes(1))) struct SecondaryViewModelTests {
+    // MARK: Settings
+
+    private struct SettingsHarness {
+        let model: SettingsViewModel
+        let store: SettingsStore
+        let coordinator: UsageCoordinator
+        let autoSwitch: AutoSwitchHost
+        let spawner: FakeAutoSpawner
+        let sleeper: FakeSleeper
+        let actions: SecondaryClaudeActions
+        let loginItem: SecondaryLoginItem
+        let codexStore: CodexHomeStore
+        let provider: FakeUsageProvider
+    }
+
+    private func makeSettings(
+        actions: Bool = true, loginFails: Bool = false, threshold: Int = 90
+    ) -> SettingsHarness {
+        let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([])])
+        let sleeper = FakeSleeper()
+        let coordinator = UsageCoordinator(
+            providers: [provider], cache: FakeSnapshotCache(), sleep: { try await sleeper.sleep($0) })
+        let spawner = FakeAutoSpawner()
+        let autoSwitch = AutoSwitchHost(
+            spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let store = SettingsStore(url: tempURL("settings.json"))
+        let claude = SecondaryClaudeActions(threshold: threshold)
+        let loginItem = SecondaryLoginItem(fails: loginFails)
+        let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent())
+        let model = SettingsViewModel(
+            store: store, initial: WaxwaneSettings(), actions: actions ? claude : nil, autoSwitch: autoSwitch,
+            coordinator: coordinator, codexStore: codexStore, loginItem: loginItem)
+        return SettingsHarness(
+            model: model, store: store, coordinator: coordinator, autoSwitch: autoSwitch, spawner: spawner,
+            sleeper: sleeper, actions: claude, loginItem: loginItem, codexStore: codexStore, provider: provider)
+    }
+
+    @Test func intervalChangeReachesCoordinator() async {
+        let h = makeSettings()
+        h.coordinator.start(interval: .sixty)
+        await h.sleeper.sleeps.wait(for: 1)
+        await h.model.setRefreshInterval(.thirty)
+        await h.sleeper.sleeps.wait(for: 2)
+        #expect(h.sleeper.durations == [.seconds(60), .seconds(30)])
+        #expect(h.model.settings.refreshInterval == .thirty)
+        #expect(await h.store.load().refreshInterval == .thirty)
+        h.coordinator.stop()
+    }
+
+    @Test func autoSwitchToggleReachesHost() async {
+        let h = makeSettings()
+        await h.model.setAutoSwitchEnabled(true)
+        #expect(h.autoSwitch.state == .starting || h.autoSwitch.state == .running)
+        #expect(await h.store.load().autoSwitchEnabled)
+        await h.model.setAutoSwitchEnabled(false)
+        #expect(h.autoSwitch.state == .off)
+        #expect(await h.store.load().autoSwitchEnabled == false)
+    }
+
+    @Test func startAtLoginFailureReverts() async {
+        let h = makeSettings(loginFails: true)
+        #expect(h.model.settings.startAtLogin)
+        await h.model.setStartAtLogin(false)
+        #expect(h.loginItem.calls == [false])
+        #expect(h.model.settings.startAtLogin)
+        #expect(await h.store.load().startAtLogin)
+        #expect(h.model.errorMessage == "denied")
+    }
+
+    @Test func startAtLoginSuccessSaves() async {
+        let h = makeSettings()
+        await h.model.setStartAtLogin(false)
+        #expect(h.model.settings.startAtLogin == false)
+        #expect(await h.store.load().startAtLogin == false)
+        #expect(h.model.errorMessage == nil)
+    }
+
+    @Test func thresholdSetRestartsEngine() async {
+        let h = makeSettings(threshold: 90)
+        await h.model.reload()
+        #expect(h.model.threshold == 90)
+        await h.model.setAutoSwitchEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        await h.model.setThreshold(95)
+        await h.spawner.spawns.wait(for: 2)
+        #expect(h.actions.events == ["setThreshold(95)"])
+        #expect(h.model.threshold == 95)
+    }
+
+    @Test func thresholdDoesNotStartEngineWhenOff() async {
+        let h = makeSettings()
+        await h.model.setThreshold(80)
+        #expect(h.actions.events == ["setThreshold(80)"])
+        #expect(h.spawner.spawns.count == 0)
+        #expect(h.autoSwitch.state == .off)
+    }
+
+    @Test func thresholdOutsideChoicesIsIgnored() async {
+        let h = makeSettings()
+        await h.model.setThreshold(85)
+        #expect(h.actions.events.isEmpty)
+        #expect(h.model.threshold == nil)
+    }
+
+    @Test func thresholdWithoutClaudeSwapExplains() async {
+        let h = makeSettings(actions: false)
+        await h.model.reload()
+        #expect(h.model.threshold == nil)
+        await h.model.setThreshold(90)
+        #expect(h.model.errorMessage == "claude-swap isn't set up")
+    }
+
+    @Test func codexRenameAndRemove() async throws {
+        let h = makeSettings()
+        let home = try await h.codexStore.createPendingHome()
+        try await h.codexStore.commit(home, displayName: "Old")
+        await h.model.reload()
+        #expect(h.model.codexHomes.map(\.displayName) == [nil, "Old"])
+        await h.model.renameCodex(id: home.id, to: "New")
+        #expect(h.model.codexHomes.last?.displayName == "New")
+        await h.model.removeCodex(id: home.id)
+        #expect(h.model.codexHomes.count == 1)
+        #expect(await h.provider.details == [.full])
+    }
+
+    // MARK: Add account
+
+    private struct AddHarness {
+        let model: AddAccountViewModel
+        let actions: SecondaryClaudeActions
+        let provider: FakeUsageProvider
+        let rpc: FakeCodexRPC
+        let runner: FakeRunner
+    }
+
+    private func makeAdd(
+        actions: Bool = true, failure: WaxwaneError? = nil, loginExit: Int32 = 0, codexEmail: String = "new@example.com",
+        existing: [Account] = []
+    ) async -> AddHarness {
+        let provider = FakeUsageProvider(agent: .codex, results: [.success(existing)])
+        let coordinator = UsageCoordinator(providers: [provider], cache: FakeSnapshotCache())
+        await coordinator.refresh(detail: .background)
+        let claude = SecondaryClaudeActions(failure: failure)
+        let rpc = FakeCodexRPC(
+            account: #"{"account":{"email":"\#(codexEmail)","planType":"plus","type":"chatgpt","workspaceName":null}}"#)
+        let runner = FakeRunner { _ in ProcessResult(exitCode: loginExit, stdout: Data(), stderr: Data()) }
+        let enroller = CodexEnroller(
+            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent()),
+            runner: runner, locator: FakeLocator(), connector: { _ in rpc })
+        let model = AddAccountViewModel(
+            actions: actions ? claude : nil, enroller: enroller, coordinator: coordinator)
+        return AddHarness(model: model, actions: claude, provider: provider, rpc: rpc, runner: runner)
+    }
+
+    @Test func tokenValidation() async {
+        let h = await makeAdd()
+        h.model.tokenText = "sk-ant-short"
+        #expect(!h.model.canSubmitToken)
+        h.model.tokenText = "  sk-ant-oat01-abcdefghijklmnop  "
+        #expect(h.model.canSubmitToken)
+        h.model.tokenText = "xx-ant-oat01-abcdefghijklmnopqrstuvwxyz"
+        #expect(!h.model.canSubmitToken)
+        h.model.tokenText = "sk-ant-" + String(repeating: "a", count: 13)
+        #expect(!h.model.canSubmitToken)
+        h.model.tokenText = "sk-ant-" + String(repeating: "a", count: 14)
+        #expect(h.model.canSubmitToken)
+    }
+
+    @Test func addCurrentLoginSucceeds() async {
+        let h = await makeAdd()
+        await h.model.addClaudeCurrentLogin()
+        #expect(h.model.step == .done("Added"))
+        #expect(h.actions.events == ["addCurrentLogin"])
+        #expect(await h.provider.details == [.background, .full])
+    }
+
+    @Test func addCurrentLoginFailureShowsMessage() async {
+        let h = await makeAdd(failure: .commandFailed(command: "cswap add", message: "Not logged in"))
+        await h.model.addClaudeCurrentLogin()
+        #expect(h.model.step == .failed("Not logged in"))
+        #expect(await h.provider.details == [.background])
+    }
+
+    @Test func claudeAddsWithoutClaudeSwapFail() async {
+        let h = await makeAdd(actions: false)
+        await h.model.addClaudeCurrentLogin()
+        #expect(h.model.step == .failed("claude-swap isn't set up"))
+        h.model.tokenText = "sk-ant-oat01-abcdefghijklmnop"
+        await h.model.addClaudeToken()
+        #expect(h.model.step == .failed("claude-swap isn't set up"))
+    }
+
+    @Test func tokenIsTrimmedAndEmailOptional() async {
+        let h = await makeAdd()
+        h.model.tokenText = "  sk-ant-oat01-abcdefghijklmnop \n"
+        h.model.tokenEmail = "   "
+        await h.model.addClaudeToken()
+        #expect(h.model.tokenText.isEmpty)
+        h.model.tokenText = "sk-ant-oat01-abcdefghijklmnop"
+        h.model.tokenEmail = " me@example.com "
+        await h.model.addClaudeToken()
+        #expect(h.actions.events == [
+            "addSetupToken(sk-ant-oat01-abcdefghijklmnop, nil)",
+            "addSetupToken(sk-ant-oat01-abcdefghijklmnop, me@example.com)",
+        ])
+        #expect(h.model.step == .done("Added"))
+    }
+
+    @Test func codexSignInSucceeds() async {
+        let h = await makeAdd()
+        h.model.codexName = "  Work "
+        await h.model.signInCodex()
+        #expect(h.model.step == .done("Added Work"))
+        #expect(await h.provider.details == [.background, .full])
+    }
+
+    @Test func codexBlankNameDefaults() async {
+        let h = await makeAdd()
+        h.model.codexName = "   "
+        await h.model.signInCodex()
+        #expect(h.model.step == .done("Added Codex account"))
+    }
+
+    @Test func codexDuplicateMessage() async {
+        let existing = [secondaryAccount(.codex, .codexMain, email: "New@Example.com")]
+        let h = await makeAdd(existing: existing)
+        await h.model.signInCodex()
+        #expect(h.model.step == .failed(
+            "That account is already in Waxwane (new@example.com). Each Codex account can only live in one place, or one of them gets signed out."))
+    }
+
+    @Test func codexCancelledMessage() async {
+        let h = await makeAdd(loginExit: 1)
+        await h.model.signInCodex()
+        #expect(h.model.step == .failed("Sign-in was cancelled."))
+        #expect(await h.provider.details == [.background])
+    }
+
+    // MARK: claude-swap status
+
+    private struct StatusHarness {
+        let model: ClaudeSwapStatusViewModel
+        let store: SettingsStore
+        let autoSwitch: AutoSwitchHost
+        let runner: FakeRunner
+        let http: FakeHTTP
+        let clock: ManualClock
+    }
+
+    private final class Script: Sendable {
+        let legacy: Mutex<String>
+        let version: Mutex<String>
+        init(legacy: String, version: String) {
+            self.legacy = Mutex(legacy)
+            self.version = Mutex(version)
+        }
+    }
+
+    private func makeStatus(
+        installed: String = "1.2.0", latest: String = "1.3.0", legacy: String = secondaryLegacyOff,
+        locator: FakeLocator = FakeLocator(), uvInstallExit: Int32 = 0, httpBody: String? = nil,
+        settings: WaxwaneSettings = WaxwaneSettings()
+    ) async -> (StatusHarness, Script) {
+        let script = Script(legacy: legacy, version: installed)
+        let runner = FakeRunner { command in
+            let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
+            switch command.arguments.first {
+            case "--version": return ok("cswap \(script.version.withLock { $0 })\n")
+            case "menubar":
+                if command.arguments.contains("--uninstall-service") {
+                    script.legacy.withLock { $0 = secondaryLegacyOff }
+                    return ok("")
+                }
+                return ok(script.legacy.withLock { $0 })
+            case "upgrade": return ok("Already up to date\n")
+            case "tool": return ProcessResult(exitCode: uvInstallExit, stdout: Data("installed\n".utf8), stderr: Data("boom".utf8))
+            default: return ok("")
+            }
+        }
+        let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#)
+        let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http)
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(settings)
+        let spawner = FakeAutoSpawner()
+        let autoSwitch = AutoSwitchHost(
+            spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let clock = ManualClock()
+        let model = ClaudeSwapStatusViewModel(
+            manager: manager, settingsStore: store, autoSwitch: autoSwitch, now: { clock.now() })
+        return (StatusHarness(model: model, store: store, autoSwitch: autoSwitch, runner: runner, http: http, clock: clock), script)
+    }
+
+    @Test func updateAvailableWhenNewer() async {
+        let (h, _) = await makeStatus(installed: "1.2.0", latest: "1.3.0")
+        await h.model.refresh(force: false)
+        #expect(h.model.installState == .installed(version: "1.2.0"))
+        #expect(h.model.latestVersion == "1.3.0")
+        #expect(h.model.updateAvailable == "1.3.0")
+        let saved = await h.store.load()
+        #expect(saved.latestClaudeSwapVersion == "1.3.0")
+        #expect(saved.lastUpdateCheck == h.clock.now())
+    }
+
+    @Test func noUpdateWhenEqual() async {
+        let (h, _) = await makeStatus(installed: "1.3.0", latest: "1.3.0")
+        await h.model.refresh(force: false)
+        #expect(h.model.latestVersion == "1.3.0")
+        #expect(h.model.updateAvailable == nil)
+    }
+
+    @Test func noUpdateCheckingWhenNotDue() async {
+        let settings = WaxwaneSettings(
+            lastUpdateCheck: ManualClock().now(), latestClaudeSwapVersion: "1.2.5")
+        let (h, _) = await makeStatus(installed: "1.2.0", latest: "9.9.9", settings: settings)
+        await h.model.refresh(force: false)
+        #expect(h.http.urls.isEmpty)
+        #expect(h.model.latestVersion == "1.2.5")
+        #expect(h.model.updateAvailable == "1.2.5")
+        await h.model.refresh(force: true)
+        #expect(h.http.urls.count == 1)
+        #expect(h.model.latestVersion == "9.9.9")
+    }
+
+    @Test func failedPyPICheckKeepsPersistedVersion() async {
+        let settings = WaxwaneSettings(latestClaudeSwapVersion: "1.2.5")
+        let (h, _) = await makeStatus(httpBody: "not json", settings: settings)
+        await h.model.refresh(force: false)
+        #expect(h.model.latestVersion == "1.2.5")
+        #expect(await h.store.load().lastUpdateCheck == nil)
+    }
+
+    @Test func updateAvailableOnlyWhenInstalled() async {
+        let settings = WaxwaneSettings(latestClaudeSwapVersion: "1.3.0")
+        let (h, _) = await makeStatus(
+            locator: FakeLocator(missing: [.cswap]), settings: settings)
+        await h.model.refresh(force: false)
+        #expect(h.model.installState == .missing(uvAvailable: true))
+        #expect(h.model.updateAvailable == nil)
+    }
+
+    @Test func legacyInstalledBlocksAutoSwitch() async {
+        let (h, _) = await makeStatus(legacy: secondaryLegacyOn)
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        #expect(h.model.legacy == .installed(running: true, autoSwitchOn: true))
+        #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
+    }
+
+    @Test func installedButStoppedLegacyAlsoBlocks() async {
+        let (h, _) = await makeStatus(legacy: "Menu bar service: stopped\n  auto-switch: off")
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
+    }
+
+    @Test func turnOffLegacyUnblocks() async {
+        let (h, _) = await makeStatus(legacy: secondaryLegacyOn)
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
+        await h.model.turnOffLegacyMenuBar()
+        #expect(h.model.legacy == .notInstalled)
+        #expect(h.autoSwitch.state != .off)
+        #expect(!h.model.busy)
+        #expect(h.runner.commands.contains { $0.arguments == ["menubar", "--uninstall-service"] })
+    }
+
+    @Test func upgradeUnchangedExplains() async {
+        let (h, _) = await makeStatus(installed: "1.2.0")
+        await h.model.upgrade()
+        #expect(h.model.lastOutput == "Already up to date (1.2.0). Already up to date\n")
+        #expect(!h.model.busy)
+        #expect(h.http.urls.count == 1)
+    }
+
+    @Test func installStoresOutputAndRefreshes() async {
+        let (h, _) = await makeStatus()
+        await h.model.install()
+        #expect(h.model.lastOutput == "installed\n")
+        #expect(h.model.installState == .installed(version: "1.2.0"))
+        #expect(!h.model.busy)
+    }
+
+    @Test func installFailureShowsMessage() async {
+        let (h, _) = await makeStatus(locator: FakeLocator(missing: [.uv]))
+        await h.model.install()
+        #expect(h.model.lastOutput == "uv wasn't found")
+        #expect(!h.model.busy)
+    }
+
+    @Test func uvInstallSteps() async {
+        let (h, _) = await makeStatus()
+        #expect(h.model.uvInstallSteps == [
+            "curl -LsSf https://astral.sh/uv/install.sh | sh", "uv tool install claude-swap",
+        ])
+    }
+}

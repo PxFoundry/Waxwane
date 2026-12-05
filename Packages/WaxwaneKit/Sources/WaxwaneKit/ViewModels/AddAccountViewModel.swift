@@ -1,0 +1,86 @@
+import Foundation
+import Observation
+
+/// The Add Account window: which agent, then the steps to add it.
+@MainActor @Observable
+public final class AddAccountViewModel {
+    public enum Step: Equatable {
+        case chooseAgent, claudeInstructions, claudeToken, codexSignIn
+        case working(String)
+        case done(String)
+        case failed(String)
+    }
+
+    public var step: Step = .chooseAgent
+    public var tokenText = ""
+    /// Optional; passed to claude-swap only when not blank.
+    public var tokenEmail = ""
+    public var codexName = ""
+
+    private let actions: (any ClaudeAccountActions)?
+    private let enroller: CodexEnroller
+    private let coordinator: UsageCoordinator
+
+    public init(actions: (any ClaudeAccountActions)?, enroller: CodexEnroller, coordinator: UsageCoordinator) {
+        self.actions = actions
+        self.enroller = enroller
+        self.coordinator = coordinator
+    }
+
+    /// A setup token looks like `sk-ant-oat01-…`: the prefix, then more than a dozen characters.
+    public var canSubmitToken: Bool {
+        let token = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.hasPrefix("sk-ant-") && token.count > 20
+    }
+
+    public func addClaudeCurrentLogin() async {
+        await addClaude { try await $0.addCurrentLogin() }
+    }
+
+    public func addClaudeToken() async {
+        guard canSubmitToken else { return }
+        let token = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = tokenEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        await addClaude { try await $0.addSetupToken(token, email: email.isEmpty ? nil : email) }
+        if step == .done("Added") { tokenText = "" }
+    }
+
+    public func signInCodex() async {
+        let trimmed = codexName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Codex account" : trimmed
+        let known = Set(
+            coordinator.snapshot.accounts.filter { $0.agent == .codex }.compactMap { $0.email?.lowercased() })
+        step = .working("Waiting for browser sign-in…")
+        do {
+            _ = try await enroller.enroll(displayName: name, knownEmails: known)
+        } catch WaxwaneError.duplicateCodexAccount(let email) {
+            step = .failed(
+                "That account is already in Waxwane (\(email)). Each Codex account can only live in one place, or one of them gets signed out.")
+            return
+        } catch WaxwaneError.loginCancelled {
+            step = .failed("Sign-in was cancelled.")
+            return
+        } catch {
+            step = .failed(userMessage(for: error))
+            return
+        }
+        await coordinator.refresh(detail: .full)
+        step = .done("Added \(name)")
+    }
+
+    private func addClaude(_ action: (any ClaudeAccountActions) async throws -> Void) async {
+        guard let actions else {
+            step = .failed("claude-swap isn't set up")
+            return
+        }
+        step = .working("Adding…")
+        do {
+            try await action(actions)
+        } catch {
+            step = .failed(userMessage(for: error))
+            return
+        }
+        await coordinator.refresh(detail: .full)
+        step = .done("Added")
+    }
+}

@@ -158,31 +158,9 @@ public final class OrbitViewModel {
         do {
             try await action(actions)
         } catch {
-            actionError = Self.message(for: error)
+            actionError = userMessage(for: error)
             return
         }
         await coordinator.refresh(detail: .full)
-    }
-
-    static func message(for error: any Error) -> String {
-        guard let error = error as? WaxwaneError else { return error.localizedDescription }
-        switch error {
-        case .executableNotFound(let name):
-            return "\(name) wasn't found"
-        case .commandFailed(let command, let message):
-            return message.isEmpty ? "\(command) failed" : message
-        case .unsupportedSchema:
-            return "claude-swap version not supported"
-        case .decoding(let detail):
-            return "Unexpected response: \(detail)"
-        case .rpc(_, let message):
-            return message
-        case .timeout:
-            return "Timed out"
-        case .duplicateCodexAccount(let email):
-            return "\(email) is already added"
-        case .loginCancelled:
-            return "Login cancelled"
-        }
     }
 }
