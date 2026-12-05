@@ -21,10 +21,12 @@ final class FakeRunner: ProcessRunning {
 /// Resolves every tool to `/fake/<tool>`, or nothing when `found` is false.
 struct FakeLocator: ExecutableLocating {
     var found = true
+    /// Tools that resolve to nothing even when `found` is true.
+    var missing: Set<Tool> = []
     var childEnvironment: [String: String] = ["PATH": "/fake/bin", "HOME": "/fake"]
 
     func locate(_ tool: Tool) async -> URL? {
-        found ? URL(filePath: "/fake/\(tool.rawValue)") : nil
+        found && !missing.contains(tool) ? URL(filePath: "/fake/\(tool.rawValue)") : nil
     }
 
     func invalidate() async {}

@@ -1,0 +1,24 @@
+import Foundation
+
+/// State of claude-swap's own menu bar service, read from `cswap menubar --service-status`.
+public enum LegacyMenuBarStatus: Equatable, Sendable {
+    case notInstalled
+    case installed(running: Bool, autoSwitchOn: Bool)
+
+    public static func parse(_ text: String) -> LegacyMenuBarStatus {
+        var running = false
+        var autoSwitchOn = false
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Menu bar service is not installed") { return .notInstalled }
+            if line.hasPrefix("Menu bar service:") {
+                let state = line.dropFirst("Menu bar service:".count).trimmingCharacters(in: .whitespaces)
+                running = state.hasPrefix("running")
+            } else if line.hasPrefix("auto-switch:") {
+                let value = line.dropFirst("auto-switch:".count).trimmingCharacters(in: .whitespaces)
+                autoSwitchOn = value.hasPrefix("on")
+            }
+        }
+        return .installed(running: running, autoSwitchOn: autoSwitchOn)
+    }
+}
