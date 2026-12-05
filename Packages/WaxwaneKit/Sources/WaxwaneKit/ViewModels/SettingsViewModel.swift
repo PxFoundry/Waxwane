@@ -95,14 +95,20 @@ public final class SettingsViewModel {
         await update(new)
     }
 
-    /// `ClaudeSwapStatusViewModel` owns the update-check fields, so they're read from the store
-    /// rather than written from this copy.
+    /// `ClaudeSwapStatusViewModel` owns the update-check fields, so the store keeps its own values for
+    /// them and this copy adopts what was saved.
     private func save() async {
-        let stored = await store.load()
-        settings.lastUpdateCheck = stored.lastUpdateCheck
-        settings.latestClaudeSwapVersion = stored.latestClaudeSwapVersion
+        let mine = settings
         do {
-            try await store.save(settings)
+            let saved = try await store.update { stored in
+                let lastCheck = stored.lastUpdateCheck
+                let latest = stored.latestClaudeSwapVersion
+                stored = mine
+                stored.lastUpdateCheck = lastCheck
+                stored.latestClaudeSwapVersion = latest
+            }
+            settings.lastUpdateCheck = saved.lastUpdateCheck
+            settings.latestClaudeSwapVersion = saved.latestClaudeSwapVersion
         } catch {
             errorMessage = userMessage(for: error)
         }

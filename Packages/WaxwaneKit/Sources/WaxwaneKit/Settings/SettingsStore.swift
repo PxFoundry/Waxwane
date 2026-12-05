@@ -14,4 +14,14 @@ public actor SettingsStore {
     public func save(_ settings: WaxwaneSettings) throws {
         try AtomicJSONFile.write(settings, to: url)
     }
+
+    /// Loads, changes and saves the settings within one actor call, so it can't interleave with another
+    /// writer. Returns the saved value.
+    @discardableResult
+    public func update(_ mutate: @Sendable (inout WaxwaneSettings) -> Void) throws -> WaxwaneSettings {
+        var settings = load()
+        mutate(&settings)
+        try save(settings)
+        return settings
+    }
 }

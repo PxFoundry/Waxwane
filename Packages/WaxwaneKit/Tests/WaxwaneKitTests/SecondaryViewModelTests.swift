@@ -60,6 +60,23 @@ private func tempURL(_ name: String) -> URL {
 private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-switch: on"
 private let secondaryLegacyOff = "Menu bar service is not installed."
 
+/// Holds every request until the test calls `release()`.
+private final class GatedHTTP: HTTPFetching {
+    private let gate = Occurrences()
+    let arrivals = Occurrences()
+    private let body: Data
+
+    init(_ body: String) { self.body = Data(body.utf8) }
+
+    func data(from url: URL) async throws -> Data {
+        arrivals.record()
+        await gate.wait(for: 1)
+        return body
+    }
+
+    func release() { gate.record() }
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct SecondaryViewModelTests {
     // MARK: Settings
@@ -146,6 +163,26 @@ private let secondaryLegacyOff = "Menu bar service is not installed."
         #expect(saved.latestClaudeSwapVersion == "1.3.0")
         #expect(saved.lastUpdateCheck == Date(timeIntervalSince1970: 1_796_000_000))
         #expect(h.model.settings.latestClaudeSwapVersion == "1.3.0")
+    }
+
+    @Test func settingsChangedDuringUpdateCheckSurvives() async {
+        let h = makeSettings()
+        let http = GatedHTTP(#"{"info":{"version":"1.4.0"}}"#)
+        let status = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(
+                runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
+                locator: FakeLocator(), http: http),
+            settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
+        let refresh = Task { await status.refresh(force: true) }
+        await http.arrivals.wait(for: 1)
+        await h.model.setRefreshInterval(.fiveMinutes)
+        http.release()
+        await refresh.value
+        let saved = await h.store.load()
+        #expect(saved.refreshInterval == .fiveMinutes)
+        #expect(saved.latestClaudeSwapVersion == "1.4.0")
+        #expect(saved.lastUpdateCheck == Date(timeIntervalSince1970: 1_796_000_000))
+        #expect(status.latestVersion == "1.4.0")
     }
 
     @Test func wholeSettingsUpdateSavesAndApplies() async {

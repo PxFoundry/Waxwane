@@ -44,16 +44,19 @@ public final class ClaudeSwapStatusViewModel {
     public func refresh(force: Bool) async {
         installState = await manager.detect()
 
-        var settings = await settingsStore.load()
-        if force || UpdateCheckPolicy.isDue(lastCheck: settings.lastUpdateCheck, now: now()) {
+        var persisted = await settingsStore.load()
+        if force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) {
             // A failed check keeps the last known version and leaves the check due.
             if let latest = try? await manager.latestVersion() {
-                settings.latestClaudeSwapVersion = latest
-                settings.lastUpdateCheck = now()
-                try? await settingsStore.save(settings)
+                let checkedAt = now()
+                // Only these two fields are written, so a setting changed during the fetch survives.
+                persisted = (try? await settingsStore.update {
+                    $0.latestClaudeSwapVersion = latest
+                    $0.lastUpdateCheck = checkedAt
+                }) ?? persisted
             }
         }
-        latestVersion = settings.latestClaudeSwapVersion
+        latestVersion = persisted.latestClaudeSwapVersion
 
         let status = await manager.legacyMenuBarStatus()
         legacy = status
