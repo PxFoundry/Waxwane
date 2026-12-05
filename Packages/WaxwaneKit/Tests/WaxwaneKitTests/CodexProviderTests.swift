@@ -155,7 +155,8 @@ import Testing
         let provider = CodexProvider(store: store, connector: { _ in throw WaxwaneError.timeout }, rollout: rollout)
         let accounts = try await provider.accounts(detail: .full)
         let main = try #require(accounts.first)
-        #expect(main.status == .ok)
+        // Labelled as coming from the session log, so it isn't shown as a live reading.
+        #expect(main.status == .sessionLog)
         #expect(main.window(.fiveHour)?.usedPercent == 1)
         #expect(main.window(.weekly)?.usedPercent == 3)
         #expect(main.window(.fiveHour)?.resetsAt == Date(timeIntervalSince1970: 1_796_508_050))

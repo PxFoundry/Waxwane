@@ -1,4 +1,4 @@
-public enum Agent: String, CaseIterable, Sendable, Codable, Hashable {
+public enum Agent: String, CaseIterable, Sendable, Codable, CodingKeyRepresentable, Hashable {
     case claudeCode
     case codex
 

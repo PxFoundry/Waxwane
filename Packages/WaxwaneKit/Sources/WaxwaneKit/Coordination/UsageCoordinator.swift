@@ -3,25 +3,37 @@ import Observation
 
 /// Owns the current snapshot: shows the cache at launch, refreshes every provider concurrently and
 /// keeps each agent's last good accounts when its provider fails.
+///
+/// Freshness is tracked per agent, so cached or failing data is never presented as fresh because
+/// another agent's provider succeeded.
 @MainActor @Observable
 public final class UsageCoordinator {
     public private(set) var snapshot: Snapshot = .empty
-    public private(set) var isShowingCachedSnapshot = false
     public private(set) var providerErrors: [Agent: WaxwaneError] = [:]
     /// When any provider last succeeded.
     public private(set) var lastLiveUpdate: Date?
-    /// When each provider last succeeded; a provider that never has is absent.
-    private var liveUpdates: [Agent: Date] = [:]
+    /// When each agent's accounts on show were read: from the cache until its provider succeeds.
+    /// An agent is absent when none of its accounts holds a live reading (none on show, or only
+    /// session-log or failed readings).
+    public private(set) var updatedAt: [Agent: Date] = [:]
+    /// The agents whose accounts on show still come from the cache.
+    public private(set) var cachedAgents: Set<Agent> = []
 
-    /// The age of the data on show: the earliest of each provider's last success, counting only
-    /// providers that have succeeded at least once.
-    public var oldestLiveUpdate: Date? { liveUpdates.values.min() }
+    public var isShowingCachedSnapshot: Bool { !cachedAgents.isEmpty }
+
+    /// The age of the data on show: the earliest reading among the agents with accounts on show.
+    public var oldestUpdate: Date? {
+        let shown = Set(snapshot.accounts.map(\.agent))
+        return updatedAt.filter { shown.contains($0.key) }.values.min()
+    }
 
     private let providers: [any UsageProvider]
     private let cache: any SnapshotCaching
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var inFlight: Set<Agent> = []
+    /// Agents whose provider has succeeded at least once; the cache never replaces their accounts.
+    @ObservationIgnored private var liveAgents: Set<Agent> = []
     @ObservationIgnored private var loop: Task<Void, Never>?
 
     public init(
@@ -36,11 +48,22 @@ public final class UsageCoordinator {
         self.sleep = sleep
     }
 
-    /// Shows the cached snapshot, unless live data has already arrived.
+    /// Shows the cached accounts of each agent that hasn't read live yet, aged by when they were read.
     public func loadCached() async {
-        guard let cached = await cache.load(), liveUpdates.isEmpty else { return }
-        snapshot = cached
-        isShowingCachedSnapshot = true
+        guard let cached = await cache.load() else { return }
+        let agents = Agent.allCases.filter { agent in
+            !liveAgents.contains(agent) && cached.accounts.contains { $0.agent == agent }
+        }
+        guard !agents.isEmpty else { return }
+        var accounts = snapshot.accounts
+        for agent in agents {
+            let cachedAccounts = cached.accounts.filter { $0.agent == agent }
+            accounts = Self.replacing(agent, with: cachedAccounts, in: accounts)
+            cachedAgents.insert(agent)
+            updatedAt[agent] = Self.freshness(of: cachedAccounts, readAt: cached.updatedAt[agent] ?? cached.takenAt)
+        }
+        snapshot = Snapshot(
+            accounts: accounts, takenAt: liveAgents.isEmpty ? cached.takenAt : snapshot.takenAt, updatedAt: updatedAt)
     }
 
     /// Fetches every provider that is not already fetching, applying each result as it arrives.
@@ -112,16 +135,15 @@ public final class UsageCoordinator {
         switch result {
         case .success(let accounts):
             let takenAt = now()
+            liveAgents.insert(agent)
+            cachedAgents.remove(agent)
+            updatedAt[agent] = Self.freshness(of: accounts, readAt: takenAt)
             snapshot = Snapshot(
-                accounts: Agent.allCases.flatMap { other in
-                    other == agent ? accounts : snapshot.accounts.filter { $0.agent == other }
-                },
-                takenAt: takenAt
-            )
+                accounts: Self.replacing(agent, with: accounts, in: snapshot.accounts),
+                takenAt: takenAt,
+                updatedAt: updatedAt)
             providerErrors[agent] = nil
-            isShowingCachedSnapshot = false
             lastLiveUpdate = takenAt
-            liveUpdates[agent] = takenAt
             return true
         case .failure(let error):
             // A fetch cut short by `stop()` says nothing about the provider's health.
@@ -130,5 +152,17 @@ public final class UsageCoordinator {
                 ?? .commandFailed(command: agent.rawValue, message: String(describing: error))
             return false
         }
+    }
+
+    /// `accounts` in place of the agent's, keeping Claude's accounts before Codex's.
+    private static func replacing(_ agent: Agent, with accounts: [Account], in current: [Account]) -> [Account] {
+        Agent.allCases.flatMap { other in
+            other == agent ? accounts : current.filter { $0.agent == other }
+        }
+    }
+
+    /// `date`, if any of the accounts holds a live reading; session-log and failed readings don't.
+    private static func freshness(of accounts: [Account], readAt date: Date) -> Date? {
+        accounts.contains(where: \.isLiveReading) ? date : nil
     }
 }

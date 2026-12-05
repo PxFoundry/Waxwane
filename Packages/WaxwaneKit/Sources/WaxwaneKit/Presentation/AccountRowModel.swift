@@ -44,7 +44,7 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
             usageSegments: usage,
             resetLine: nextReset.flatMap { formatter.countdown(to: $0, now: now) }.map { "Next reset in \($0)" },
             creditsChip: a.resetCredits?.chip,
-            statusNote: a.status.note,
+            statusNote: a.statusNote(now: now),
             // Codex accounts are never switched from Waxwane (spec §8.2).
             showsSwitch: a.agent == .claudeCode && a.canSwitch && !a.isActive && !a.isDisabled,
             isDimmed: a.isDisabled,
@@ -60,6 +60,14 @@ public struct UsageSegment: Equatable, Sendable {
     public init(label: String, value: String) {
         self.label = label
         self.value = value
+    }
+}
+
+extension Account {
+    /// The status note, with its age for a reading from Codex's session log.
+    func statusNote(now: Date) -> String? {
+        guard status == .sessionLog, let fetchedAt, let note = status.note else { return status.note }
+        return "\(note) · \(AgeText.ago(now.timeIntervalSince(fetchedAt)))"
     }
 }
 

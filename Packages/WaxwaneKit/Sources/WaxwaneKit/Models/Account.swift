@@ -11,6 +11,8 @@ public enum AccountStatus: Sendable, Codable, Hashable {
     case unavailable(message: String?)
     case duplicateOfMain
     case fetchFailed(message: String)
+    /// Read from Codex's session logs because `codex app-server` couldn't be reached (spec §7.6).
+    case sessionLog
 
     public var note: String? {
         switch self {
@@ -24,6 +26,7 @@ public enum AccountStatus: Sendable, Codable, Hashable {
         case .unavailable: "usage unavailable"
         case .duplicateOfMain: "Signed in to Codex as this account, remove the extra copy"
         case .fetchFailed: "couldn't read usage"
+        case .sessionLog: "from Codex session log"
         }
     }
 }
@@ -98,5 +101,13 @@ public struct Account: Identifiable, Sendable, Codable, Hashable {
 
     public func window(_ kind: WindowKind) -> UsageWindow? {
         windows.first { $0.kind == kind }
+    }
+
+    /// Whether the account's numbers come from a live read, rather than a session log or a failed read.
+    public var isLiveReading: Bool {
+        switch status {
+        case .sessionLog, .fetchFailed: false
+        default: true
+        }
     }
 }

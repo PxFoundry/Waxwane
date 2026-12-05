@@ -247,6 +247,35 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(h.model.menuBar.attention)
     }
 
+    /// Launch with a two-hour-old cache while `cswap list` fails: the panel says the data is saved
+    /// and old, the menu bar is tinted, and the Claude error is shown.
+    @Test func cachedClaudeDataWithFailingReadIsFlagged() async {
+        let clock = ManualClock()
+        let accounts = PreviewFixtures.snapshot(now: clock.now()).accounts
+        let cache = FakeSnapshotCache(Snapshot(accounts: accounts, takenAt: clock.now().addingTimeInterval(-2 * 3600)))
+        let log = OrbitEventLog()
+        let claude = LoggingProvider(agent: .claudeCode, accounts: [], log: log)
+        claude.startFailing()
+        let coordinator = UsageCoordinator(
+            providers: [claude, LoggingProvider(agent: .codex, accounts: accounts.filter { $0.agent == .codex }, log: log)],
+            cache: cache, now: { clock.now() })
+        await coordinator.loadCached()
+        await coordinator.refresh(detail: .background)
+        let model = OrbitViewModel(
+            coordinator: coordinator, actions: nil,
+            autoSwitch: AutoSwitchHost(
+                spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
+            settings: { WaxwaneSettings() }, updateSettings: { _ in },
+            claudeSwapState: { .installed(version: "1.2.0") }, updateAvailable: { nil }, now: { clock.now() })
+
+        #expect(model.hero?.name == "Personal")
+        #expect(model.footer.updatedText == "Saved data from 2h ago")
+        #expect(model.footer.isStale)
+        #expect(model.statusLine == StatusLine(
+            text: "Couldn't read Claude usage — Timed out", action: nil, isAttention: true))
+        #expect(model.menuBar.attention)
+    }
+
     @Test func menuBarAttentionWhenStoppedOrStale() async {
         let stale = await makeHarness()
         #expect(!stale.model.menuBar.attention)

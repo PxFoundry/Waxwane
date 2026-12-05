@@ -64,7 +64,7 @@ public final class OrbitViewModel {
     public var footer: FooterModel {
         let settings = settings()
         return FooterModel.make(
-            lastLiveUpdate: coordinator.oldestLiveUpdate,
+            updatedAt: coordinator.oldestUpdate,
             isCached: coordinator.isShowingCachedSnapshot,
             interval: settings.refreshInterval,
             display: settings.displayMode,

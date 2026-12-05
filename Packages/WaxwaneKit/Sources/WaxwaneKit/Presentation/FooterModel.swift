@@ -17,8 +17,11 @@ public struct FooterModel: Equatable, Sendable {
     /// A reading never counts as stale before this age, however short the refresh interval.
     static let minimumStaleAge: TimeInterval = 15 * 60
 
+    /// - Parameters:
+    ///   - updatedAt: When the oldest data on show was read, or nil if nothing on show was read live.
+    ///   - isCached: Whether any of the data on show is still Waxwane's saved snapshot.
     public static func make(
-        lastLiveUpdate: Date?,
+        updatedAt: Date?,
         isCached: Bool,
         interval: RefreshInterval,
         display: DisplayMode,
@@ -27,23 +30,19 @@ public struct FooterModel: Equatable, Sendable {
     ) -> FooterModel {
         var updatedText = isCached ? "Showing saved data" : ""
         var isStale = false
-        if let lastLiveUpdate {
-            let age = now.timeIntervalSince(lastLiveUpdate)
+        if let updatedAt {
+            let age = now.timeIntervalSince(updatedAt)
             isStale = age > max(3 * TimeInterval(interval.rawValue), minimumStaleAge)
-            updatedText = "Updated " + ago(age) + (isStale ? " · stale" : "")
+            if !isCached {
+                updatedText = "Updated " + AgeText.ago(age) + (isStale ? " · stale" : "")
+            } else if age >= 60 {
+                updatedText = "Saved data from " + AgeText.ago(age)
+            }
         }
         return FooterModel(
             updatedText: updatedText,
             displayLabel: display == .used ? "Display: Used" : "Display: Remaining",
             updateBadge: updateAvailable == nil ? nil : "Update available",
             isStale: isStale)
-    }
-
-    private static func ago(_ age: TimeInterval) -> String {
-        let minutes = Int(age / 60)
-        if minutes < 1 { return "just now" }
-        if minutes < 60 { return "\(minutes)m ago" }
-        if minutes < 24 * 60 { return "\(minutes / 60)h ago" }
-        return "\(minutes / (24 * 60))d ago"
     }
 }

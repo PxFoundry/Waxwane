@@ -40,7 +40,7 @@ import Testing
         await coordinator.refresh(detail: .full)
         #expect(!coordinator.isShowingCachedSnapshot)
         #expect(coordinator.lastLiveUpdate == Self.now)
-        #expect(coordinator.snapshot == Snapshot(accounts: [live], takenAt: Self.now))
+        #expect(coordinator.snapshot == Snapshot(accounts: [live], takenAt: Self.now, updatedAt: [.claudeCode: Self.now]))
         #expect(await claude.details == [.full])
         #expect(await cache.saved == [coordinator.snapshot])
     }
@@ -110,31 +110,135 @@ import Testing
         #expect(coordinator.snapshot == .empty)
     }
 
-    @Test func oldestLiveUpdateStaysAtFailingProvidersLastSuccess() async {
+    @Test func oldestUpdateStaysAtFailingProvidersLastSuccess() async {
         let clock = ManualClock(Self.now)
         let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])])
         let codex = FakeUsageProvider(
             agent: .codex, results: [.success([account(.codex, "b")]), .failure(WaxwaneError.timeout)])
         let coordinator = UsageCoordinator(
             providers: [claude, codex], cache: FakeSnapshotCache(), now: { clock.now() })
-        #expect(coordinator.oldestLiveUpdate == nil)
+        #expect(coordinator.oldestUpdate == nil)
 
         await coordinator.refresh(detail: .background)
-        #expect(coordinator.oldestLiveUpdate == Self.now)
+        #expect(coordinator.oldestUpdate == Self.now)
 
         clock.advance(by: 60)
         await coordinator.refresh(detail: .background)
         #expect(coordinator.providerErrors[.codex] == .timeout)
         #expect(coordinator.lastLiveUpdate == Self.now.addingTimeInterval(60))
-        #expect(coordinator.oldestLiveUpdate == Self.now)
+        #expect(coordinator.oldestUpdate == Self.now)
     }
 
-    @Test func oldestLiveUpdateIgnoresProvidersThatNeverSucceeded() async {
+    @Test func oldestUpdateIgnoresProvidersThatNeverSucceeded() async {
         let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])])
         let codex = FakeUsageProvider(agent: .codex, results: [.failure(WaxwaneError.timeout)])
         let coordinator = makeCoordinator([claude, codex])
         await coordinator.refresh(detail: .background)
-        #expect(coordinator.oldestLiveUpdate == Self.now)
+        #expect(coordinator.oldestUpdate == Self.now)
+    }
+
+    // MARK: Freshness per agent (cached data is never presented as fresh)
+
+    /// Launching with a cache while `cswap list` fails: Codex succeeding must not make the cached
+    /// Claude numbers look fresh.
+    @Test func cachedAgentKeepsItsAgeWhileItsProviderFails() async {
+        let twoHoursAgo = Self.now.addingTimeInterval(-2 * 3600)
+        let cached = account(.claudeCode, "cached")
+        let cache = FakeSnapshotCache(Snapshot(accounts: [cached], takenAt: twoHoursAgo))
+        let claude = FakeUsageProvider(
+            agent: .claudeCode, results: [.failure(WaxwaneError.commandFailed(command: "cswap list", message: "x"))])
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([account(.codex, "main")])])
+        let coordinator = makeCoordinator([claude, codex], cache: cache)
+
+        await coordinator.loadCached()
+        #expect(coordinator.oldestUpdate == twoHoursAgo)
+        await coordinator.refresh(detail: .background)
+
+        #expect(coordinator.snapshot.accounts.contains(cached))
+        #expect(coordinator.isShowingCachedSnapshot)
+        #expect(coordinator.cachedAgents == [.claudeCode])
+        #expect(coordinator.oldestUpdate == twoHoursAgo)
+        #expect(coordinator.updatedAt == [.claudeCode: twoHoursAgo, .codex: Self.now])
+    }
+
+    @Test func cachedAgentTurnsLiveWhenItsProviderSucceeds() async {
+        let cache = FakeSnapshotCache(
+            Snapshot(accounts: [account(.claudeCode, "c"), account(.codex, "x")], takenAt: .distantPast))
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "c")])])
+        let codex = FakeUsageProvider(agent: .codex, results: [.failure(WaxwaneError.timeout)])
+        let coordinator = makeCoordinator([claude, codex], cache: cache)
+
+        await coordinator.loadCached()
+        #expect(coordinator.cachedAgents == [.claudeCode, .codex])
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.cachedAgents == [.codex])
+        #expect(coordinator.isShowingCachedSnapshot)
+        #expect(coordinator.oldestUpdate == .distantPast)
+    }
+
+    /// The cache records each agent's own age, so one agent's success doesn't refresh another's.
+    @Test func perAgentAgesSurviveTheCache() async {
+        let clock = ManualClock(Self.now)
+        let cache = FakeSnapshotCache()
+        let claude = FakeUsageProvider(
+            agent: .claudeCode, results: [.success([account(.claudeCode, "c")]), .failure(WaxwaneError.timeout)])
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([account(.codex, "x")])])
+        let coordinator = UsageCoordinator(providers: [claude, codex], cache: cache, now: { clock.now() })
+        await coordinator.refresh(detail: .background)
+        clock.advance(by: 3600)
+        await coordinator.refresh(detail: .background)
+
+        let saved = await cache.saved.last
+        #expect(saved?.updatedAt == [.claudeCode: Self.now, .codex: Self.now.addingTimeInterval(3600)])
+
+        let relaunched = UsageCoordinator(providers: [], cache: cache, now: { clock.now() })
+        await relaunched.loadCached()
+        #expect(relaunched.oldestUpdate == Self.now)
+    }
+
+    /// A cache from before per-agent ages were stored falls back to its `takenAt`.
+    @Test func cacheWithoutPerAgentAgesUsesTakenAt() throws {
+        let json = #"{"accounts":[],"takenAt":0}"#
+        let decoded = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+        #expect(decoded.updatedAt.isEmpty)
+        let encoded = try JSONEncoder().encode(Snapshot(accounts: [], takenAt: Self.now, updatedAt: [.codex: Self.now]))
+        #expect(try JSONDecoder().decode(Snapshot.self, from: encoded).updatedAt == [.codex: Self.now])
+    }
+
+    /// Only agents that haven't read live yet are filled from the cache.
+    @Test func cacheFillsOnlyAgentsWithoutLiveData() async {
+        let live = account(.codex, "live")
+        let cachedClaude = account(.claudeCode, "cached")
+        /// Ignores saves, so the refresh below can't overwrite what the cache holds.
+        struct FixedCache: SnapshotCaching {
+            let stored: Snapshot
+            func load() async -> Snapshot? { stored }
+            func save(_ s: Snapshot) async {}
+        }
+        let cache = FixedCache(stored: Snapshot(accounts: [cachedClaude, account(.codex, "old")], takenAt: .distantPast))
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([live])])
+        let coordinator = UsageCoordinator(providers: [codex], cache: cache, now: { Self.now })
+
+        await coordinator.refresh(detail: .background)
+        await coordinator.loadCached()
+        #expect(coordinator.snapshot.accounts == [cachedClaude, live])
+        #expect(coordinator.cachedAgents == [.claudeCode])
+    }
+
+    /// Readings from Codex's session log carry their own age and don't count as fresh.
+    @Test func sessionLogReadingsAreNotFresh() async {
+        var fromLog = account(.codex, "main")
+        fromLog.status = .sessionLog
+        fromLog.fetchedAt = Self.now.addingTimeInterval(-3 * 3600)
+        var failed = account(.codex, "side")
+        failed.status = .fetchFailed(message: "timed out")
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([fromLog, failed])])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts == [fromLog, failed])
+        #expect(coordinator.updatedAt[.codex] == nil)
+        #expect(coordinator.oldestUpdate == nil)
     }
 
     // MARK: Concurrency and ordering

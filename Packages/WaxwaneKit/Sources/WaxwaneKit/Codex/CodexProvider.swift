@@ -19,6 +19,8 @@ public struct CodexProvider: UsageProvider {
 
     private enum Outcome: Sendable {
         case read(account: CodexAccountRead.Account?, limits: CodexRateLimitsRead, fetchedAt: Date)
+        /// The main home's newest limits from Codex's session logs, written at `modified`.
+        case sessionLog(limits: CodexRateLimitsRead, modified: Date)
         case failed(String)
     }
 
@@ -41,6 +43,11 @@ public struct CodexProvider: UsageProvider {
             case .read(let account, let limits, let fetchedAt)?:
                 return Self.makeAccount(
                     home: home, account: account, limits: limits, mainEmail: mainEmail, fetchedAt: fetchedAt)
+            case .sessionLog(let limits, let modified)?:
+                var fromLog = Self.makeAccount(
+                    home: home, account: nil, limits: limits, mainEmail: nil, fetchedAt: modified)
+                fromLog.status = .sessionLog
+                return fromLog
             case .failed(let message)?:
                 return Self.failedAccount(home: home, message: message)
             case nil:
@@ -102,7 +109,7 @@ public struct CodexProvider: UsageProvider {
             }
         } catch {
             if home.isMain, let (limits, modified) = try? rollout.latest() {
-                return .read(account: nil, limits: limits, fetchedAt: modified)
+                return .sessionLog(limits: limits, modified: modified)
             }
             return .failed(Self.message(for: error))
         }

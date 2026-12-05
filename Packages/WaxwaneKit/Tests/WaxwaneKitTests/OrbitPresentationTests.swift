@@ -330,9 +330,18 @@ import Testing
         StatusCase(autoSwitch: .running, claudeSwap: installed, expected: running),
         StatusCase(autoSwitch: .starting, claudeSwap: installed, expected: nil),
         StatusCase(autoSwitch: .off, claudeSwap: installed, expected: nil),
+        // A failing Claude read is shown, rather than left to the account rows, which never show it.
         StatusCase(autoSwitch: .off, claudeSwap: nil,
-                   claudeError: .commandFailed(command: "cswap list", message: "x"), expected: nil),
+                   claudeError: .commandFailed(command: "cswap list", message: "x"), expected: claudeReadFailed("x")),
+        StatusCase(autoSwitch: .running, claudeSwap: installed, claudeError: .timeout,
+                   expected: claudeReadFailed("Timed out")),
+        StatusCase(autoSwitch: .blocked(reason: AutoSwitchBlockReason.legacyRunning), claudeSwap: installed,
+                   claudeError: .timeout, expected: claudeReadFailed("Timed out")),
     ]
+
+    static func claudeReadFailed(_ message: String) -> StatusLine {
+        StatusLine(text: "Couldn't read Claude usage — \(message)", action: nil, isAttention: true)
+    }
 
     @Test(arguments: statusCases)
     func statusLinePriority(_ c: StatusCase) {
@@ -347,7 +356,7 @@ import Testing
         display: DisplayMode = .used, update: String? = nil
     ) -> FooterModel {
         FooterModel.make(
-            lastLiveUpdate: age.map { now.addingTimeInterval(-$0) }, isCached: cached, interval: interval,
+            updatedAt: age.map { now.addingTimeInterval(-$0) }, isCached: cached, interval: interval,
             display: display, updateAvailable: update, now: now)
     }
 
@@ -373,6 +382,26 @@ import Testing
         #expect(!footer(nil, cached: true).isStale)
         #expect(footer(nil).updatedText == "")
         #expect(!footer(nil).isStale)
+    }
+
+    /// Saved data says how old it is, and goes stale like a live reading.
+    @Test func footerForSavedData() {
+        #expect(footer(30, cached: true).updatedText == "Showing saved data")
+        #expect(!footer(30, cached: true).isStale)
+        #expect(footer(5 * 60, cached: true).updatedText == "Saved data from 5m ago")
+        #expect(!footer(5 * 60, cached: true).isStale)
+        #expect(footer(2 * 3600, cached: true).updatedText == "Saved data from 2h ago")
+        #expect(footer(2 * 3600, cached: true).isStale)
+    }
+
+    @Test func sessionLogNoteShowsItsAge() {
+        var a = codex(.codexMain, name: "Main")
+        a.status = .sessionLog
+        a.fetchedAt = now.addingTimeInterval(-3 * 3600)
+        #expect(row(a).statusNote == "from Codex session log · 3h ago")
+        #expect(hero(a).statusNote == "from Codex session log · 3h ago")
+        a.fetchedAt = nil
+        #expect(row(a).statusNote == "from Codex session log")
     }
 
     @Test func footerLabels() {

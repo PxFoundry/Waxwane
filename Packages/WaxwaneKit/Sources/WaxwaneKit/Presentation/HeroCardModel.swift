@@ -104,6 +104,6 @@ public struct HeroCardModel: Equatable, Sendable {
             creditsChip: a.resetCredits?.chip,
             extraUsageLine: extraUsageLine,
             scopedLines: scopedLines,
-            statusNote: a.status.note)
+            statusNote: a.statusNote(now: now))
     }
 }
