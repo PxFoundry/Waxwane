@@ -82,6 +82,15 @@ private func manager(
         #expect(command.timeout == .seconds(300))
     }
 
+    /// uv reports progress on stderr; every line reaches the caller, and the result is still stdout.
+    @Test func installStreamsOutputLines() async throws {
+        let (m, _) = manager { _ in ok("installed\n", err: "Resolved 3 packages\nInstalled 1 executable: cswap\n") }
+        let lines = Mutex<[String]>([])
+        let output = try await m.install { line in lines.withLock { $0.append(line) } }
+        #expect(output == "installed\n")
+        #expect(Set(lines.withLock { $0 }) == ["installed", "Resolved 3 packages", "Installed 1 executable: cswap"])
+    }
+
     @Test func installWithoutUvThrows() async {
         let (m, _) = manager(locator: FakeLocator(missing: [.uv])) { _ in ok("") }
         await #expect(throws: WaxwaneError.executableNotFound("uv")) { try await m.install() }
@@ -123,6 +132,20 @@ private func manager(
             return ok(n == 1 ? "cswap 1.2.0\n" : "cswap 1.3.0\n")
         }
         #expect(try await m.upgrade() == .upgraded(from: "1.2.0", to: "1.3.0"))
+    }
+
+    /// `cswap upgrade` can move the executable, so the locator forgets where it was before the version
+    /// is read again.
+    @Test func upgradeForgetsLocationsBeforeRereadingTheVersion() async throws {
+        let events = Mutex<[String]>([])
+        let locator = RecordingLocator { events.withLock { $0.append("invalidate") } }
+        let runner = FakeRunner { c in
+            events.withLock { $0.append(c.arguments.joined(separator: " ")) }
+            return c.arguments == ["upgrade"] ? ok("upgraded\n") : ok("cswap 1.2.0\n")
+        }
+        let m = ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}"))
+        _ = try await m.upgrade()
+        #expect(events.withLock { $0 } == ["--version", "upgrade", "invalidate", "--version"])
     }
 
     @Test func upgradeFailureThrows() async {
@@ -185,4 +208,13 @@ private func manager(
         #expect(!UpdateCheckPolicy.isDue(lastCheck: now.addingTimeInterval(-86_399), now: now))
         #expect(UpdateCheckPolicy.isDue(lastCheck: now.addingTimeInterval(-86_400), now: now))
     }
+}
+
+/// Finds every tool, like `FakeLocator`, and reports each `invalidate()`.
+private struct RecordingLocator: ExecutableLocating {
+    let onInvalidate: @Sendable () -> Void
+    let childEnvironment = ["PATH": "/fake/bin", "HOME": "/fake"]
+
+    func locate(_ tool: Tool) async -> URL? { URL(filePath: "/fake/\(tool.rawValue)") }
+    func invalidate() async { onInvalidate() }
 }

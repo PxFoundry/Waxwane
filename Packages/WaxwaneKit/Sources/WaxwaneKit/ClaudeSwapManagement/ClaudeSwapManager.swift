@@ -68,14 +68,17 @@ public actor ClaudeSwapManager {
         return .broken(message: message)
     }
 
-    /// Installs claude-swap with `uv tool install`, returning its output.
-    public func install() async throws -> String {
+    /// Installs claude-swap with `uv tool install`, returning its stdout.
+    ///
+    /// - Parameter onOutputLine: Receives each line of output, stderr's progress included, as it arrives.
+    public func install(onOutputLine: @escaping @Sendable (String) -> Void = { _ in }) async throws -> String {
         guard let uv = await locator.locate(.uv) else { throw WaxwaneError.executableNotFound("uv") }
         let arguments = ["tool", "install", "claude-swap"]
         let result = try await runner.run(
             Command(
                 executable: uv, arguments: arguments, environment: locator.childEnvironment,
-                timeout: .seconds(300)))
+                timeout: .seconds(300)),
+            onOutputLine: onOutputLine)
         try Self.requireSuccess(result, command: "uv " + arguments.joined(separator: " "))
         await locator.invalidate()
         return result.stdoutText
@@ -98,6 +101,8 @@ public actor ClaudeSwapManager {
                 executable: executable, arguments: ["upgrade"], environment: locator.childEnvironment,
                 timeout: .seconds(300)))
         try Self.requireSuccess(result, command: "cswap upgrade")
+        // The upgrade can replace the executable, so look for it afresh.
+        await locator.invalidate()
         let after = try await installedVersion()
         return before == after
             ? .unchanged(version: after, output: result.stdoutText)
