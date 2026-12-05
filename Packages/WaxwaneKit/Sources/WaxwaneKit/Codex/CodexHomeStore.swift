@@ -21,10 +21,14 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
 
 /// Keeps the list of extra Codex homes, and the private directories they live in, under `root`.
 ///
-/// Only the list is stored, with the main account's email from its last live read; Waxwane never
-/// opens anything Codex writes into a home, credentials included.
+/// Only the list is stored, with the main account's email from its last live read, plus a journal of
+/// homes whose sign-in hasn't finished; Waxwane never opens anything Codex writes into a home,
+/// credentials included.
 public actor CodexHomeStore {
     private static let listName = "codex-accounts.json"
+    /// The ids of homes created by `createPendingHome()` and not yet committed or discarded. Only
+    /// these are ever swept, so a list that is missing or older never gets a committed home deleted.
+    private static let journalName = "codex-pending.json"
     /// The prefix of a list file that couldn't be read, moved aside so a save doesn't overwrite it.
     private static let setAsidePrefix = "codex-accounts.json.corrupt-"
 
@@ -41,6 +45,7 @@ public actor CodexHomeStore {
     private var pendingIDs: Set<String> = []
 
     private var listFile: URL { root.appending(path: Self.listName) }
+    private var journalFile: URL { root.appending(path: Self.journalName) }
     private var homesDirectory: URL { root.appending(path: "codex-homes") }
 
     public init(root: URL) {
@@ -70,15 +75,24 @@ public actor CodexHomeStore {
     }
 
     /// Creates a private directory for a new home. It isn't listed until `commit`.
+    ///
+    /// The home is journalled before its directory is created, so a sign-in Waxwane quits during is
+    /// swept at the next launch.
     public func createPendingHome() throws -> CodexHome {
         let home = CodexHome(id: UUID().uuidString, displayName: nil, isMain: false)
-        let directory = directory(ofExtra: home)
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // The mode passed to createDirectory is masked by the umask; set it exactly.
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o700], ofItemAtPath: directory.path(percentEncoded: false))
+        try updateJournal { $0.insert(home.id) }
         pendingIDs.insert(home.id)
+        let directory = directory(ofExtra: home)
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            // The mode passed to createDirectory is masked by the umask; set it exactly.
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: directory.path(percentEncoded: false))
+        } catch {
+            try? discardPending(home)
+            throw error
+        }
         return home
     }
 
@@ -88,16 +102,16 @@ public actor CodexHomeStore {
     }
 
     /// Records the main account's email from a live read; nil when it is signed out.
-    public func rememberMainEmail(_ email: String?) throws {
+    ///
+    /// Best effort, as it comes from background reads: while the list file found at launch can't be
+    /// read it isn't replaced for this (only a change the user makes sets it aside), and a save that
+    /// fails isn't retried on later reads. Either way the email is kept in memory and saved with the
+    /// next change to the list.
+    public func rememberMainEmail(_ email: String?) {
         guard email != mainEmail else { return }
-        let previous = mainEmail
         mainEmail = email
-        do {
-            try save(extras)
-        } catch {
-            mainEmail = previous
-            throw error
-        }
+        guard !listNeedsSettingAside else { return }
+        try? save(extras)
     }
 
     /// The lowercased emails stored for the extra homes.
@@ -105,7 +119,11 @@ public actor CodexHomeStore {
         Set(extras.compactMap { $0.email?.lowercased() })
     }
 
+    /// Lists a pending home. It leaves the journal first, so a committed home is never swept; if
+    /// the list then can't be saved, the home is unlisted and unjournalled, and is never deleted
+    /// unless discarded.
     public func commit(_ home: CodexHome, displayName: String?, email: String? = nil) throws {
+        try updateJournal { $0.remove(home.id) }
         var committed = home
         committed.displayName = displayName
         committed.email = email ?? home.email
@@ -119,38 +137,54 @@ public actor CodexHomeStore {
         pendingIDs.remove(home.id)
     }
 
-    /// Removes a listed extra home and its directory. Any other id, or a listed one that isn't a UUID
-    /// as `createPendingHome()` makes (the list may have been edited by hand), is ignored, so it can
-    /// never resolve to `codex-homes` itself or to a path outside it.
+    /// Unlists an extra home and deletes its directory. An id that isn't listed is ignored.
     ///
-    /// The list is saved first: if the directory then can't be deleted, it is unlisted and the
-    /// launch sweep deletes it.
+    /// A listed id that isn't a UUID, as `createPendingHome()` makes (the list may have been edited
+    /// by hand), is only unlisted: it never reaches the filesystem, so it can't resolve to
+    /// `codex-homes` itself or to a path outside it.
+    ///
+    /// The list is saved first, then the home is journalled until its directory is gone, so a
+    /// directory that can't be deleted, or a crash part-way, leaves it for the launch sweep.
     public func remove(id: String) throws {
-        guard UUID(uuidString: id) != nil, extras.contains(where: { $0.id == id }) else { return }
+        guard extras.contains(where: { $0.id == id }) else { return }
         try save(extras.filter { $0.id != id })
+        guard UUID(uuidString: id) != nil else { return }
+        try? updateJournal { $0.insert(id) }
         try removeDirectory(id: id)
+        try? updateJournal { $0.remove(id) }
     }
 
-    /// Deletes the directory of a home from `createPendingHome()` that was never committed.
-    /// A listed home, or an id `createPendingHome()` couldn't have made, is left alone.
+    /// Deletes the directory of a home from `createPendingHome()` that was never committed, and
+    /// unjournals it. A listed home, or an id `createPendingHome()` couldn't have made, is left alone.
     public func discardPending(_ home: CodexHome) throws {
         guard isUnlistedHomeID(home.id) else { return }
         try removeDirectory(id: home.id)
         pendingIDs.remove(home.id)
+        try updateJournal { $0.remove(home.id) }
     }
 
-    /// Deletes home directories that were never committed, such as one left by a sign-in that Waxwane
-    /// quit during, and returns their ids. A sign-in still in progress in this run is kept.
+    /// Deletes the directories of journalled homes that were never committed, such as one left by a
+    /// sign-in that Waxwane quit during, prunes them from the journal, and returns the ids whose
+    /// directories were deleted.
     ///
-    /// Nothing is deleted when the list file couldn't be read at launch, or while a list that
-    /// couldn't be read is set aside: the homes it listed would look uncommitted.
+    /// Only journalled ids are touched: a directory Waxwane has no record of creating, or a home a
+    /// missing or older list doesn't show, is kept. A sign-in still in progress in this run is kept,
+    /// and nothing is swept when the list file couldn't be read at launch.
     @discardableResult
     public func sweepUncommittedHomes() throws -> [String] {
-        guard listIsReadable, !hasSetAsideList() else { return [] }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: homesDirectory.path(percentEncoded: false))) ?? []
-        let orphans = names.filter { isUnlistedHomeID($0) && !pendingIDs.contains($0) }.sorted()
-        for id in orphans { try removeDirectory(id: id) }
-        return orphans
+        guard listIsReadable else { return [] }
+        let stale = readJournal().subtracting(pendingIDs)
+        guard !stale.isEmpty else { return [] }
+        var deleted: [String] = []
+        for id in stale.sorted() where isUnlistedHomeID(id) {
+            let directory = homesDirectory.appending(path: id)
+            guard FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else { continue }
+            try removeDirectory(id: id)
+            deleted.append(id)
+        }
+        // Listed ids (committed homes) and ids with no directory are pruned too; neither is swept.
+        try updateJournal { $0.subtract(stale) }
+        return deleted
     }
 
     public func rename(id: String, to name: String?) throws {
@@ -165,10 +199,22 @@ public actor CodexHomeStore {
         UUID(uuidString: id) != nil && !extras.contains { $0.id == id }
     }
 
-    /// Whether a list that couldn't be read has been moved aside, in this run or an earlier one.
-    private func hasSetAsideList() -> Bool {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false))) ?? []
-        return names.contains { $0.hasPrefix(Self.setAsidePrefix) }
+    /// The journalled ids; none when the journal is missing or can't be read, so nothing is swept.
+    private func readJournal() -> Set<String> {
+        guard
+            let data = try? Data(contentsOf: journalFile),
+            let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(ids)
+    }
+
+    private func updateJournal(_ change: (inout Set<String>) -> Void) throws {
+        var ids = readJournal()
+        let before = ids
+        change(&ids)
+        guard ids != before else { return }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(ids.sorted()).write(to: journalFile, options: .atomic)
     }
 
     private func removeDirectory(id: String) throws {

@@ -194,8 +194,9 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
     }
 
-    /// A hand-edited list can hold any id; remove must never resolve one to a path outside a home.
-    @Test func removeRefusesNonUUIDListedIDs() async throws {
+    /// A hand-edited list can hold any id. Removing one unlists it, but an id that isn't a UUID never
+    /// reaches the filesystem, so it can't resolve to a path outside a home.
+    @Test func removeUnlistsNonUUIDIDsWithoutDeleting() async throws {
         let root = try makeRoot()
         let homes = root.appending(path: "codex-homes")
         try FileManager.default.createDirectory(at: homes, withIntermediateDirectories: true)
@@ -208,6 +209,8 @@ import Testing
 
         #expect(FileManager.default.fileExists(atPath: homes.path(percentEncoded: false)))
         #expect(FileManager.default.fileExists(atPath: root.appending(path: "codex-accounts.json").path(percentEncoded: false)))
+        #expect(await store.homes().map(\.id) == ["main"])
+        #expect(await CodexHomeStore(root: root).homes().map(\.id) == ["main"])
     }
 
     /// The list is saved before the directory goes, so a failed save leaves the home intact; a
@@ -235,14 +238,162 @@ import Testing
         let store = CodexHomeStore(root: root)
         let home = try await store.createPendingHome()
         try await store.commit(home, displayName: "Work", email: "work@example.com")
-        try await store.rememberMainEmail("main@example.com")
+        await store.rememberMainEmail("main@example.com")
 
         let reopened = CodexHomeStore(root: root)
         #expect(await reopened.rememberedMainEmail() == "main@example.com")
         #expect(await reopened.homes().map(\.id) == ["main", home.id])
         #expect(await reopened.extraEmails() == ["work@example.com"])
 
-        try await reopened.rememberMainEmail(nil)
+        await reopened.rememberMainEmail(nil)
         #expect(await CodexHomeStore(root: root).rememberedMainEmail() == nil)
+    }
+
+    // MARK: Fix round 1: pending journal
+
+    private func journal(_ root: URL) throws -> [String] {
+        let file = root.appending(path: "codex-pending.json")
+        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else { return [] }
+        return try JSONDecoder().decode([String].self, from: Data(contentsOf: file)).sorted()
+    }
+
+    private func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+    }
+
+    /// A list that has gone missing makes every home look unlisted; only journalled ones are swept.
+    @Test func sweepKeepsCommittedHomesWhenTheListIsMissing() async throws {
+        let root = try makeRoot()
+        let earlier = CodexHomeStore(root: root)
+        let home = try await earlier.createPendingHome()
+        try await earlier.commit(home, displayName: "Work")
+        let directory = try #require(await earlier.directory(for: home))
+        try FileManager.default.removeItem(at: root.appending(path: "codex-accounts.json"))
+
+        #expect(try await CodexHomeStore(root: root).sweepUncommittedHomes().isEmpty)
+        #expect(exists(directory))
+    }
+
+    /// An older but valid list, such as one restored from a backup, doesn't list later homes; they
+    /// were committed, so they are kept.
+    @Test func sweepKeepsCommittedHomesMissingFromAnOlderList() async throws {
+        let root = try makeRoot()
+        let list = root.appending(path: "codex-accounts.json")
+        let earlier = CodexHomeStore(root: root)
+        let first = try await earlier.createPendingHome()
+        try await earlier.commit(first, displayName: "First")
+        let older = try Data(contentsOf: list)
+        let second = try await earlier.createPendingHome()
+        try await earlier.commit(second, displayName: "Second")
+        let directory = try #require(await earlier.directory(for: second))
+        try older.write(to: list)
+
+        #expect(try await CodexHomeStore(root: root).sweepUncommittedHomes().isEmpty)
+        #expect(exists(directory))
+    }
+
+    /// A pending home is journalled before its directory exists and unjournalled when committed or
+    /// discarded; the sweep deletes a journalled, unlisted home and prunes it from the journal.
+    @Test func journalTracksPendingHomes() async throws {
+        let root = try makeRoot()
+        let earlier = CodexHomeStore(root: root)
+        let committed = try await earlier.createPendingHome()
+        let discarded = try await earlier.createPendingHome()
+        let orphan = try await earlier.createPendingHome()
+        #expect(try journal(root) == [committed.id, discarded.id, orphan.id].sorted())
+
+        try await earlier.commit(committed, displayName: nil)
+        try await earlier.discardPending(discarded)
+        #expect(try journal(root) == [orphan.id])
+
+        let store = CodexHomeStore(root: root)
+        #expect(try await store.sweepUncommittedHomes() == [orphan.id])
+        #expect(!exists(try #require(await store.directory(for: orphan))))
+        #expect(exists(try #require(await store.directory(for: committed))))
+        #expect(try journal(root).isEmpty)
+    }
+
+    /// A crash after the journal write but before the directory exists leaves an id with no
+    /// directory; the sweep prunes it without failing.
+    @Test func sweepPrunesJournalledIDsWithoutDirectories() async throws {
+        let root = try makeRoot()
+        let id = UUID().uuidString
+        try JSONEncoder().encode([id]).write(to: root.appending(path: "codex-pending.json"))
+
+        let store = CodexHomeStore(root: root)
+        #expect(try await store.sweepUncommittedHomes().isEmpty)
+        #expect(try journal(root).isEmpty)
+    }
+
+    /// Only journalled ids are swept: an unknown directory, even one named like a home, is left alone.
+    @Test func sweepLeavesUnknownDirectories() async throws {
+        let root = try makeRoot()
+        let unknown = root.appending(path: "codex-homes").appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: unknown, withIntermediateDirectories: true)
+        #expect(try await CodexHomeStore(root: root).sweepUncommittedHomes().isEmpty)
+        #expect(exists(unknown))
+    }
+
+    // MARK: Fix round 1: remembering Main's email
+
+    /// A background read of Main's email doesn't replace an unreadable list, or set it aside; the
+    /// email waits in memory for the user's next change.
+    @Test func mainEmailIsNotSavedOverAnUnreadableList() async throws {
+        let root = try makeRoot()
+        let list = root.appending(path: "codex-accounts.json")
+        try Data("not json".utf8).write(to: list)
+
+        let store = CodexHomeStore(root: root)
+        await store.rememberMainEmail("main@example.com")
+        #expect(await store.rememberedMainEmail() == "main@example.com")
+        #expect(try Data(contentsOf: list) == Data("not json".utf8))
+        #expect(try listedFiles(root).filter { $0.hasPrefix("codex-accounts.json.corrupt-") }.isEmpty)
+
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: nil)
+        #expect(await CodexHomeStore(root: root).rememberedMainEmail() == "main@example.com")
+    }
+
+    /// A failed save keeps the email in memory and isn't retried on every poll; the next change saves it.
+    @Test func failedMainEmailSaveIsNotRetriedEachPoll() async throws {
+        let root = try makeRoot()
+        let list = root.appending(path: "codex-accounts.json")
+        let store = CodexHomeStore(root: root)
+        let blocker = list.appending(path: "blocker")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+
+        await store.rememberMainEmail("main@example.com")
+        #expect(await store.rememberedMainEmail() == "main@example.com")
+
+        try FileManager.default.removeItem(at: list)
+        await store.rememberMainEmail("main@example.com")
+        #expect(!exists(list))
+
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: nil)
+        #expect(await CodexHomeStore(root: root).rememberedMainEmail() == "main@example.com")
+    }
+
+    /// A removed home's directory that can't be deleted is journalled, so a later sweep deletes it.
+    @Test func removalLeftOnDiskIsSweptLater() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: nil)
+        let directory = try #require(await store.directory(for: home))
+        let locked = directory.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: locked.appending(path: "file"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path(percentEncoded: false))
+
+        let removalFailed = await (try? store.remove(id: home.id)) == nil
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path(percentEncoded: false))
+        // The precondition: the directory couldn't be deleted (it can be when run as root).
+        try #require(removalFailed)
+
+        #expect(await store.homes().map(\.id) == ["main"])
+        #expect(exists(directory))
+        #expect(try await CodexHomeStore(root: root).sweepUncommittedHomes() == [home.id])
+        #expect(!exists(directory))
     }
 }

@@ -40,8 +40,8 @@ public struct CodexProvider: UsageProvider {
         let mainEmail: String?
         if case .read(let account, _, _)? = outcomes.first {
             mainEmail = account?.email
-            // Best effort: if it can't be saved, the flag falls back to an older email or none.
-            try? await store.rememberMainEmail(mainEmail)
+            // Best effort: the store keeps it in memory when it can't be saved yet.
+            await store.rememberMainEmail(mainEmail)
         } else {
             mainEmail = await store.rememberedMainEmail()
         }
