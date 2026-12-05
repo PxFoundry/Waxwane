@@ -1,0 +1,181 @@
+import Foundation
+import Observation
+
+/// Everything the Orbit panel shows, derived from the coordinator, auto-switch host and settings,
+/// plus the Claude account actions the panel offers.
+@MainActor @Observable
+public final class OrbitViewModel {
+    /// A readable message for the last failed action, cleared when the next action starts.
+    public var actionError: String?
+
+    private let coordinator: UsageCoordinator
+    private let actions: (any ClaudeAccountActions)?
+    private let autoSwitch: AutoSwitchHost
+    private let settings: @MainActor () -> WaxwaneSettings
+    private let updateSettings: @MainActor (WaxwaneSettings) -> Void
+    private let claudeSwapState: @MainActor () -> ClaudeSwapInstallState?
+    private let updateAvailable: @MainActor () -> String?
+    private let now: () -> Date
+    private let formatter = UsageFormatter(calendar: .current, locale: .current)
+
+    public init(
+        coordinator: UsageCoordinator,
+        actions: (any ClaudeAccountActions)?,
+        autoSwitch: AutoSwitchHost,
+        settings: @escaping @MainActor () -> WaxwaneSettings,
+        updateSettings: @escaping @MainActor (WaxwaneSettings) -> Void,
+        claudeSwapState: @escaping @MainActor () -> ClaudeSwapInstallState?,
+        updateAvailable: @escaping @MainActor () -> String?,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.coordinator = coordinator
+        self.actions = actions
+        self.autoSwitch = autoSwitch
+        self.settings = settings
+        self.updateSettings = updateSettings
+        self.claudeSwapState = claudeSwapState
+        self.updateAvailable = updateAvailable
+        self.now = now
+    }
+
+    // MARK: Presentation
+
+    public var hero: HeroCardModel? {
+        OrbitLayout.split(accounts).hero.map {
+            HeroCardModel.make($0, display: settings().displayMode, formatter: formatter, now: now())
+        }
+    }
+
+    public var rows: [AccountRowModel] {
+        let display = settings().displayMode
+        let now = now()
+        return OrbitLayout.split(accounts).others.map {
+            AccountRowModel.make($0, display: display, formatter: formatter, now: now)
+        }
+    }
+
+    public var statusLine: StatusLine? {
+        StatusLine.make(
+            autoSwitch: autoSwitch.state,
+            claudeSwap: claudeSwapState(),
+            claudeError: coordinator.providerErrors[.claudeCode])
+    }
+
+    public var footer: FooterModel {
+        let settings = settings()
+        return FooterModel.make(
+            lastLiveUpdate: coordinator.lastLiveUpdate,
+            isCached: coordinator.isShowingCachedSnapshot,
+            interval: settings.refreshInterval,
+            display: settings.displayMode,
+            updateAvailable: updateAvailable(),
+            now: now())
+    }
+
+    public var isEmpty: Bool { accounts.isEmpty }
+
+    /// The menu bar label, with a warning tint for the attention states of spec §8.1.
+    public var menuBar: MenuBarPresentation {
+        let settings = settings()
+        return MenuBarPresentation.make(
+            accounts: accounts,
+            mode: settings.menuBarMode,
+            numbers: settings.menuBarNumbers,
+            display: settings.displayMode,
+            attention: (statusLine?.isAttention ?? false) || footer.isStale,
+            now: now())
+    }
+
+    private var accounts: [Account] { coordinator.snapshot.accounts }
+
+    // MARK: Actions
+
+    public func toggleDisplayMode() {
+        var settings = settings()
+        settings.displayMode = settings.displayMode == .used ? .remaining : .used
+        updateSettings(settings)
+    }
+
+    public func switchTo(_ id: AccountID) async {
+        await perform(on: id) { try await $0.switchTo(number: $1) }
+    }
+
+    public func rotate(_ s: SwitchStrategy) async {
+        await perform { try await $0.rotate(s) }
+    }
+
+    /// Sets or, for a blank alias, clears the alias. Aliases starting with "-" are refused, since
+    /// cswap would read them as a flag.
+    public func setAlias(_ id: AccountID, _ alias: String?) async {
+        let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = trimmed?.isEmpty == false ? trimmed : nil
+        if alias?.hasPrefix("-") == true {
+            actionError = "Aliases can't start with “-”"
+            return
+        }
+        await perform(on: id) { try await $0.setAlias(number: $1, alias: alias) }
+    }
+
+    public func toggleDisabled(_ id: AccountID) async {
+        let disabled = accounts.first { $0.id == id }?.isDisabled ?? false
+        await perform(on: id) { try await $0.setDisabled(number: $1, !disabled) }
+    }
+
+    public func remove(_ id: AccountID) async {
+        await perform(on: id) { try await $0.remove(number: $1) }
+    }
+
+    /// Saves the current Claude Code login again, picking up refreshed credentials.
+    public func refreshCredentials() async {
+        await perform { try await $0.addCurrentLogin() }
+    }
+
+    /// Runs an action on the claude-swap account `id`, then refreshes in full.
+    private func perform(
+        on id: AccountID, _ action: (any ClaudeAccountActions, Int) async throws -> Void
+    ) async {
+        guard let number = accounts.first(where: { $0.id == id && $0.agent == .claudeCode })?.claudeNumber else {
+            actionError = "That account isn't managed by claude-swap"
+            return
+        }
+        await perform { try await action($0, number) }
+    }
+
+    /// Runs an action, then refreshes in full; a failure skips the refresh and sets `actionError`.
+    private func perform(_ action: (any ClaudeAccountActions) async throws -> Void) async {
+        actionError = nil
+        guard let actions else {
+            actionError = "claude-swap isn't set up"
+            return
+        }
+        do {
+            try await action(actions)
+        } catch {
+            actionError = Self.message(for: error)
+            return
+        }
+        await coordinator.refresh(detail: .full)
+    }
+
+    static func message(for error: any Error) -> String {
+        guard let error = error as? WaxwaneError else { return error.localizedDescription }
+        switch error {
+        case .executableNotFound(let name):
+            return "\(name) wasn't found"
+        case .commandFailed(let command, let message):
+            return message.isEmpty ? "\(command) failed" : message
+        case .unsupportedSchema:
+            return "claude-swap version not supported"
+        case .decoding(let detail):
+            return "Unexpected response: \(detail)"
+        case .rpc(_, let message):
+            return message
+        case .timeout:
+            return "Timed out"
+        case .duplicateCodexAccount(let email):
+            return "\(email) is already added"
+        case .loginCancelled:
+            return "Login cancelled"
+        }
+    }
+}

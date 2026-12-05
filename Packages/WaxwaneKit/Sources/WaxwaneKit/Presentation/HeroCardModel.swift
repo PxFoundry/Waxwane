@@ -1,0 +1,97 @@
+import Foundation
+
+/// The Orbit panel's large card for the hero account.
+public struct HeroCardModel: Equatable, Sendable {
+    // Identity
+    public var agentTitle: String
+    public var glyph: String
+    public var name: String
+    public var isActive: Bool
+
+    // 5-hour window; the text fields are nil when there's no reading.
+    public var ringFraction: Double
+    public var ringText: String?
+    public var ringCaption: String
+    public var fiveHourCountdown: String?
+    public var fiveHourAbsolute: String?
+
+    // Weekly window
+    public var weeklyText: String?
+    public var weeklyFraction: Double
+    public var weeklyCaption: String
+    public var weeklyResetLine: String?
+
+    // Extras
+    public var creditsChip: String?
+    public var extraUsageLine: String?
+    public var scopedLines: [String]
+    public var statusNote: String?
+
+    public static func make(_ a: Account, display: DisplayMode, formatter: UsageFormatter, now: Date) -> HeroCardModel {
+        let fiveHour = a.window(.fiveHour).map { EffectiveWindow.make($0, now: now) }
+        let weekly = a.window(.weekly).map { EffectiveWindow.make($0, now: now) }
+
+        func shown(_ w: EffectiveWindow?) -> Double? {
+            w?.usedPercent.map { display.value($0) }
+        }
+        func fraction(_ w: EffectiveWindow?) -> Double {
+            shown(w).map { min(max($0 / 100, 0), 1) } ?? 0
+        }
+        func futureReset(_ w: EffectiveWindow?) -> Date? {
+            w?.resetsAt.flatMap { $0 > now ? $0 : nil }
+        }
+
+        let fiveHourCountdown: String? =
+            if fiveHour?.isAwaitingRefresh == true {
+                "reset, refreshing…"
+            } else {
+                futureReset(fiveHour).flatMap { formatter.countdown(to: $0, now: now) }
+            }
+
+        let weeklyResetLine = futureReset(weekly).flatMap { reset in
+            formatter.countdown(to: reset, now: now).map {
+                "Resets in \($0) · \(formatter.absolute(reset, now: now))"
+            }
+        }
+
+        let scopedLines: [String] = a.windows.compactMap { window in
+            guard case .scoped(let name) = window.kind else { return nil }
+            let effective = EffectiveWindow.make(window, now: now)
+            guard let value = shown(effective) else { return nil }
+            var line = "\(name) \(formatter.percent(value))" + (display == .remaining ? " left" : "")
+            if let countdown = futureReset(effective).flatMap({ formatter.countdown(to: $0, now: now) }) {
+                line += " · resets in \(countdown)"
+            }
+            return line
+        }
+
+        let extraUsageLine = a.extraUsage.map { extra in
+            var line = "Extra usage \(formatter.percent(extra.usedPercent))"
+            if let limit = extra.limit {
+                let style = FloatingPointFormatStyle<Double>.Currency(code: extra.currency, locale: formatter.locale)
+                    .precision(.fractionLength(0...2))
+                line += " of \(limit.formatted(style))"
+            }
+            return line
+        }
+
+        return HeroCardModel(
+            agentTitle: a.agent.displayName,
+            glyph: a.agent.glyph,
+            name: a.displayName,
+            isActive: a.isActive,
+            ringFraction: fraction(fiveHour),
+            ringText: shown(fiveHour).map(formatter.percent),
+            ringCaption: display == .used ? "5h used" : "5h left",
+            fiveHourCountdown: fiveHourCountdown,
+            fiveHourAbsolute: futureReset(fiveHour).map { formatter.absolute($0, now: now) },
+            weeklyText: shown(weekly).map(formatter.percent),
+            weeklyFraction: fraction(weekly),
+            weeklyCaption: display == .used ? "Weekly used" : "Weekly left",
+            weeklyResetLine: weeklyResetLine,
+            creditsChip: a.resetCredits?.chip,
+            extraUsageLine: extraUsageLine,
+            scopedLines: scopedLines,
+            statusNote: a.status.note)
+    }
+}
