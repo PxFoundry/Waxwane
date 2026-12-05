@@ -386,6 +386,51 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.model.codexName == "Work")
     }
 
+    /// A `codex login` that runs until its task is cancelled, then throws like `ProcessRunner`.
+    /// After 20 seconds it gives up with `.timeout`, so a cancel that never arrives fails the test
+    /// instead of hanging it.
+    private final class HangingLoginRunner: ProcessRunning {
+        let arrivals = Occurrences()
+        func run(_ command: Command) async throws -> ProcessResult {
+            arrivals.record()
+            try? await Task.sleep(for: .seconds(20))
+            try Task.checkCancellation()
+            throw WaxwaneError.timeout
+        }
+    }
+
+    @Test func codexSignInCanBeCancelled() async throws {
+        let root = tempURL("codex").deletingLastPathComponent()
+        let provider = FakeUsageProvider(agent: .codex, results: [.success([])])
+        let coordinator = UsageCoordinator(providers: [provider], cache: FakeSnapshotCache())
+        let runner = HangingLoginRunner()
+        let enroller = CodexEnroller(
+            store: CodexHomeStore(root: root), runner: runner, locator: FakeLocator(),
+            connector: { _ in FakeCodexRPC() })
+        let model = AddAccountViewModel(actions: nil, enroller: enroller, coordinator: coordinator)
+        #expect(!model.canCancelSignIn)
+
+        let signIn = Task { await model.signInCodex() }
+        await runner.arrivals.wait(for: 1)
+        #expect(model.step == .working("Waiting for browser sign-in…"))
+        #expect(model.canCancelSignIn)
+
+        model.cancelSignIn()
+        await signIn.value
+        #expect(model.step == .failed("Sign-in was cancelled."))
+        #expect(!model.canCancelSignIn)
+        let homes = root.appending(path: "codex-homes").path(percentEncoded: false)
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: homes)) ?? []).isEmpty)
+        #expect(await provider.details.isEmpty)
+    }
+
+    @Test func cancelWithoutSignInDoesNothing() async {
+        let h = await makeAdd()
+        h.model.step = .codexSignIn
+        h.model.cancelSignIn()
+        #expect(h.model.step == .codexSignIn)
+    }
+
     @Test func codexCancelledMessage() async {
         let h = await makeAdd(loginExit: 1)
         await h.model.signInCodex()

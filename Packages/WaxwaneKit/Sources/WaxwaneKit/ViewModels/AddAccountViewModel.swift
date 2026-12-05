@@ -20,6 +20,8 @@ public final class AddAccountViewModel {
     private let actions: (any ClaudeAccountActions)?
     private let enroller: CodexEnroller
     private let coordinator: UsageCoordinator
+    /// The Codex sign-in in progress; cancelling it stops `codex login` and discards the new home.
+    private var codexSignIn: Task<Void, Never>?
 
     public init(actions: (any ClaudeAccountActions)?, enroller: CodexEnroller, coordinator: UsageCoordinator) {
         self.actions = actions
@@ -55,7 +57,25 @@ public final class AddAccountViewModel {
         if step == .done("Added") { tokenText = "" }
     }
 
+    /// Whether a Codex sign-in is in progress and can be cancelled.
+    public var canCancelSignIn: Bool { codexSignIn != nil }
+
+    /// Cancels a Codex sign-in in progress, which ends at `.failed("Sign-in was cancelled.")`. Called
+    /// from the Cancel button, when the Add Account window closes and when Waxwane quits.
+    public func cancelSignIn() {
+        codexSignIn?.cancel()
+    }
+
+    /// Signs in to a new Codex account, returning when the sign-in finishes or is cancelled.
     public func signInCodex() async {
+        guard codexSignIn == nil else { return }
+        let task = Task { await performCodexSignIn() }
+        codexSignIn = task
+        await task.value
+        codexSignIn = nil
+    }
+
+    private func performCodexSignIn() async {
         let trimmed = codexName.trimmingCharacters(in: .whitespacesAndNewlines)
         // A blank name lets the enroller apply the spec §8.4 default.
         let name = trimmed.isEmpty ? nil : trimmed
@@ -73,7 +93,7 @@ public final class AddAccountViewModel {
             step = .failed("Sign-in was cancelled.")
             return
         } catch {
-            step = .failed(userMessage(for: error))
+            step = .failed(Task.isCancelled ? "Sign-in was cancelled." : userMessage(for: error))
             return
         }
         await coordinator.refresh(detail: .full)

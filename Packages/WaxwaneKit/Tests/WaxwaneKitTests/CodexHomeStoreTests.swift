@@ -109,4 +109,47 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: pendingDirectory.path(percentEncoded: false)))
         #expect(await store.homes().map(\.id) == ["main", listed.id])
     }
+
+    // MARK: Launch sweep
+
+    /// Homes left behind by a sign-in that never finished (for example, Waxwane quit during it) are
+    /// deleted at launch. Listed homes, and names Waxwane doesn't create, are kept.
+    @Test func sweepRemovesUncommittedHomes() async throws {
+        let root = try makeRoot()
+        let earlier = CodexHomeStore(root: root)
+        let listed = try await earlier.createPendingHome()
+        try await earlier.commit(listed, displayName: nil)
+        let orphan = try await earlier.createPendingHome()
+        let homes = root.appending(path: "codex-homes")
+        try FileManager.default.createDirectory(at: homes.appending(path: "not-a-uuid"), withIntermediateDirectories: true)
+
+        let store = CodexHomeStore(root: root)
+        let removed = try await store.sweepUncommittedHomes()
+
+        #expect(removed == [orphan.id])
+        let left = try FileManager.default.contentsOfDirectory(atPath: homes.path(percentEncoded: false))
+        #expect(Set(left) == [listed.id, "not-a-uuid"])
+        #expect(await store.homes().map(\.id) == ["main", listed.id])
+    }
+
+    /// A sign-in in progress in this run is never swept.
+    @Test func sweepKeepsThisRunsPendingHome() async throws {
+        let store = CodexHomeStore(root: try makeRoot())
+        let pending = try await store.createPendingHome()
+        #expect(try await store.sweepUncommittedHomes().isEmpty)
+        let directory = try #require(await store.directory(for: pending))
+        #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
+    }
+
+    /// If the list can't be read, every home looks uncommitted, so nothing is swept.
+    @Test func sweepSkippedWhenTheListIsUnreadable() async throws {
+        let root = try makeRoot()
+        let listed = try await CodexHomeStore(root: root).createPendingHome()
+        try Data("not json".utf8).write(to: root.appending(path: "codex-accounts.json"))
+
+        let store = CodexHomeStore(root: root)
+        #expect(try await store.sweepUncommittedHomes().isEmpty)
+        let directory = try #require(await store.directory(for: listed))
+        #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
+    }
 }

@@ -95,9 +95,18 @@ struct AddAccountView: View {
     }
 
     private func working(_ message: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text(message)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(message)
+            }
+            if model.canCancelSignIn {
+                HStack {
+                    Spacer()
+                    Button("Cancel", action: model.cancelSignIn)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
         }
     }
 

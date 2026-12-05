@@ -19,6 +19,7 @@ import WaxwaneKit
     /// Set when this launch is the first; saved by `start()`.
     private let firstLaunchSettings: WaxwaneSettings?
     private let settingsStore: SettingsStore
+    private let codexStore: CodexHomeStore
     private var terminationObserver: (any NSObjectProtocol)?
     private var sigtermSource: (any DispatchSourceSignal)?
 
@@ -101,6 +102,7 @@ import WaxwaneKit
         self.locator = locator
         self.overrides = overrides
         self.settingsStore = settingsStore
+        self.codexStore = codexStore
         self.coordinator = coordinator
         self.autoSwitch = autoSwitch
         self.claudeSwapStatus = claudeSwapStatus
@@ -131,6 +133,8 @@ import WaxwaneKit
     /// Polling doesn't wait for the check: `cswap menubar --service-status` can take 15 seconds, and live
     /// numbers don't depend on it.
     private func start() async {
+        // A sign-in Waxwane quit during leaves an unlisted home behind; nothing else uses it.
+        _ = try? await codexStore.sweepUncommittedHomes()
         if let firstLaunchSettings {
             // Field-level, so the update-check fields claude-swap's status writes are kept.
             _ = try? await settingsStore.update { stored in
@@ -203,16 +207,19 @@ import WaxwaneKit
     // MARK: Shutdown
 
     /// `AutoSwitchHost` has no deinit, so stop it explicitly or its `cswap auto` child outlives Waxwane.
+    /// A Codex sign-in in progress is cancelled too, which terminates its `codex login`.
     /// SIGTERM (for example `kill` or `pkill`) is turned into an ordinary quit so this still runs.
     private func stopAutoSwitchOnTermination() {
         let autoSwitch = autoSwitch
         let coordinator = coordinator
+        let addAccount = addAccount
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
                 coordinator.stop()
                 autoSwitch.setEnabled(false)
+                addAccount.cancelSignIn()
             }
         }
 

@@ -25,6 +25,10 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
 public actor CodexHomeStore {
     private let root: URL
     private var extras: [CodexHome]
+    /// False when the list file exists but couldn't be read; then every home would look uncommitted.
+    private let listIsReadable: Bool
+    /// Homes created in this run and not yet committed or discarded: sign-ins in progress.
+    private var pendingIDs: Set<String> = []
 
     private var listFile: URL { root.appending(path: "codex-accounts.json") }
     private var homesDirectory: URL { root.appending(path: "codex-homes") }
@@ -32,8 +36,10 @@ public actor CodexHomeStore {
     public init(root: URL) {
         self.root = root
         let file = root.appending(path: "codex-accounts.json")
-        let stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([CodexHome].self, from: $0) }
+        let data = try? Data(contentsOf: file)
+        let stored = data.flatMap { try? JSONDecoder().decode([CodexHome].self, from: $0) }
         extras = (stored ?? []).filter { !$0.isMain }
+        listIsReadable = stored != nil || !FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
     }
 
     /// The main home first, then the extras in the order they were added.
@@ -55,6 +61,7 @@ public actor CodexHomeStore {
         // The mode passed to createDirectory is masked by the umask; set it exactly.
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o700], ofItemAtPath: directory.path(percentEncoded: false))
+        pendingIDs.insert(home.id)
         return home
     }
 
@@ -74,6 +81,7 @@ public actor CodexHomeStore {
             updated.append(committed)
         }
         try save(updated)
+        pendingIDs.remove(home.id)
     }
 
     /// Removes a listed extra home and its directory. Any other id is ignored, so it can never
@@ -89,6 +97,19 @@ public actor CodexHomeStore {
     public func discardPending(_ home: CodexHome) throws {
         guard isUnlistedHomeID(home.id) else { return }
         try removeDirectory(id: home.id)
+        pendingIDs.remove(home.id)
+    }
+
+    /// Deletes home directories that were never committed, such as one left by a sign-in that Waxwane
+    /// quit during, and returns their ids. A sign-in still in progress in this run is kept, and
+    /// nothing is deleted when the list file can't be read.
+    @discardableResult
+    public func sweepUncommittedHomes() throws -> [String] {
+        guard listIsReadable else { return [] }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: homesDirectory.path(percentEncoded: false))) ?? []
+        let orphans = names.filter { isUnlistedHomeID($0) && !pendingIDs.contains($0) }.sorted()
+        for id in orphans { try removeDirectory(id: id) }
+        return orphans
     }
 
     public func rename(id: String, to name: String?) throws {

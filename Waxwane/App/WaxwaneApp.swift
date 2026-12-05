@@ -89,7 +89,8 @@ private struct MenuBarPanel: View {
     }
 }
 
-/// The Add Account window, which starts over each time it opens.
+/// The Add Account window, which starts over each time it opens. Closing it cancels a Codex
+/// sign-in in progress, so `codex login` doesn't outlive the window.
 private struct AddAccountWindow: View {
     static let id = "add-account"
 
@@ -99,6 +100,7 @@ private struct AddAccountWindow: View {
     var body: some View {
         AddAccountView(model: model, onClose: { dismissWindow(id: Self.id) })
             .onAppear(perform: model.reset)
+            .onDisappear(perform: model.cancelSignIn)
     }
 }
 
