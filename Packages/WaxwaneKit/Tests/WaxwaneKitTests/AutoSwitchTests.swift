@@ -22,34 +22,42 @@ import Testing
         let notifier: RecordingNotifier
         let sleeper: InstantSleeper
         let switches: Occurrences
+        let pidFile: AutoSwitchPIDFile
     }
 
     private func makeHost(
         spawner: FakeAutoSpawner = FakeAutoSpawner(),
         locator: FakeLocator = FakeLocator(),
         clock: ManualClock = ManualClock(),
-        sleep: (@Sendable (Duration) async throws -> Void)? = nil
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil,
+        outputGrace: Duration = .seconds(2)
     ) -> Harness {
         let notifier = RecordingNotifier()
         let sleeper = InstantSleeper()
         let switches = Occurrences()
+        let pidFile = AutoSwitchPIDFile(
+            url: FileManager.default.temporaryDirectory.appending(path: "waxwane-auto-\(UUID().uuidString).pid"))
         let host = AutoSwitchHost(
             spawner: spawner,
             locator: locator,
             notifier: notifier,
+            pidFile: pidFile,
             now: { clock.now() },
             sleep: sleep ?? { try await sleeper.sleep($0) },
+            outputGrace: outputGrace,
             onSwitch: { switches.record() }
         )
-        return Harness(host: host, spawner: spawner, notifier: notifier, sleeper: sleeper, switches: switches)
+        return Harness(
+            host: host, spawner: spawner, notifier: notifier, sleeper: sleeper, switches: switches, pidFile: pidFile)
     }
 
     private func waitForState(_ host: AutoSwitchHost, _ expected: AutoSwitchHost.State) async {
         for await state in Observations({ host.state }) where state == expected { return }
     }
 
-    /// Lets queued main-actor work run, such as a superseded supervisor handling its child's exit.
-    private func settle() async {
+    /// Gives a misbehaving host the chance to act where correct behaviour is for nothing to happen and
+    /// there is no event to wait for, such as spawning before the old child has exited.
+    private func yieldToHost() async {
         for _ in 0..<20 { await Task.yield() }
     }
 
@@ -130,6 +138,22 @@ import Testing
         h.host.setEnabled(false)
     }
 
+    @Test func emptyEmailsAreTreatedAsMissing() async {
+        let lines = [
+            #"{"schemaVersion":1,"event":"switch","ts":"t","trigger":"at-limit","from":null,"to":{"number":4,"email":""},"warnings":[],"dryRun":false}"#,
+            #"{"schemaVersion":1,"event":"account-quarantined","ts":"t","number":2,"email":"","reason":"auth failed"}"#,
+        ]
+        #expect(AutoSwitchEvent.decode(line: lines[0])
+            == .switched(trigger: "at-limit", fromNumber: nil, toNumber: 4, toEmail: nil, dryRun: false))
+        #expect(AutoSwitchEvent.decode(line: lines[1]) == .quarantined(number: 2, email: nil, reason: "auth failed"))
+
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(lines: lines) })
+        h.host.setEnabled(true)
+        await h.notifier.posts.wait(for: 2)
+        #expect(h.notifier.notes.map(\.body) == ["Switched to account 4", "Account 2 was quarantined: auth failed"])
+        h.host.setEnabled(false)
+    }
+
     @Test func dryRunSwitchIgnored() async {
         let h = makeHost(spawner: FakeAutoSpawner { _ in
             FakeAutoProcess(lines: [Self.dryRunSwitchLine, Self.warningLine])
@@ -197,6 +221,7 @@ import Testing
 
         #expect(h.sleeper.durations == [.seconds(1), .seconds(2), .seconds(4), .seconds(8)])
         #expect(h.spawner.commands.count == 5)
+        #expect(h.pidFile.read() == nil)
     }
 
     @Test func longRunResetsBackoff() async {
@@ -214,6 +239,31 @@ import Testing
         let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(1), .seconds(2), .seconds(4), .seconds(8)]
         #expect(h.sleeper.durations == delays)
         #expect(h.spawner.commands.count == 8)
+    }
+
+    /// A grandchild holding stdout open doesn't hide the child's exit: the host restarts as usual.
+    @Test func exitIsSeenWhileOutputStaysOpen() async {
+        let h = makeHost(outputGrace: .milliseconds(50))
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+
+        h.spawner.processes[0].emit(Self.warningLine)
+        h.spawner.processes[0].exit(1, closingOutput: false)
+        await h.spawner.spawns.wait(for: 2)
+        #expect(h.sleeper.durations == [.seconds(1)])
+        #expect(h.notifier.notes.map(\.title) == ["Configuration warning"])
+        #expect(h.spawner.overlappingSpawns == 0)
+        h.host.setEnabled(false)
+    }
+
+    @Test func spawnFailureStops() async {
+        let h = makeHost(spawner: FakeAutoSpawner(spawnError: .commandFailed(command: "/fake/cswap", message: "Permission denied")))
+        h.host.setEnabled(true)
+        await waitForState(h.host, .stopped(reason: "Couldn't start cswap auto: Permission denied"))
+
+        #expect(h.spawner.commands.count == 1)
+        #expect(h.sleeper.durations.isEmpty)
+        #expect(h.pidFile.read() == nil)
     }
 
     @Test func missingCswapStopsWithoutRetrying() async {
@@ -242,7 +292,7 @@ import Testing
         #expect(h.host.state == .running)
 
         // The terminated child's exit was asked for: it is neither a failure nor a reason to respawn.
-        await settle()
+        await h.host.waitForRetiredSupervisors()
         #expect(h.spawner.commands.count == 7)
         #expect(h.sleeper.durations.count == 4)
         #expect(h.spawner.overlappingSpawns == 0)
@@ -266,7 +316,6 @@ import Testing
             h.host.restart()
         case .restartTwice:
             h.host.restart()
-            await settle()
             h.host.restart()
         case .disableThenEnable:
             h.host.setEnabled(false)
@@ -276,7 +325,7 @@ import Testing
             h.host.setBlocked(nil)
         }
         #expect(h.spawner.processes[0].terminated)
-        await settle()
+        await yieldToHost()
         #expect(h.spawner.commands.count == 1)
         #expect(h.host.state == .starting)
 
@@ -285,7 +334,7 @@ import Testing
         #expect(h.spawner.overlappingSpawns == 0)
         #expect(h.host.state == .running)
 
-        await settle()
+        await h.host.waitForRetiredSupervisors()
         #expect(h.spawner.commands.count == 2)
         #expect(h.sleeper.durations.isEmpty)
         h.host.setEnabled(false)
@@ -308,12 +357,60 @@ import Testing
         }
         // The backoff sleep ends normally, as if it was already finishing when the host halted.
         sleeper.release()
-        await sleeper.wakes.wait(for: 1)
-        await settle()
+        await h.host.waitForRetiredSupervisors()
 
         #expect(h.spawner.commands.count == 1)
         #expect(sleeper.durations == [.seconds(1)])
         #expect(h.host.state == (byBlocking ? .blocked(reason: "claude-swap menu bar is running") : .off))
+    }
+
+    // MARK: Pidfile
+
+    /// The pidfile names the running child, so a later launch can stop it if Waxwane dies without
+    /// stopping it itself.
+    @Test func pidFileNamesTheRunningChild() async {
+        let h = makeHost()
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        #expect(h.pidFile.read() == 1000)
+
+        h.host.restart()
+        await h.spawner.spawns.wait(for: 2)
+        #expect(h.pidFile.read() == 1001)
+
+        h.host.setEnabled(false)
+        await h.host.waitForRetiredSupervisors()
+        #expect(h.pidFile.read() == nil)
+    }
+
+    /// A halted child keeps its record until it has actually exited.
+    @Test func pidFileOutlivesHaltUntilTheChildExits() async {
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+
+        h.host.setBlocked("claude-swap menu bar is running")
+        await yieldToHost()
+        #expect(h.pidFile.read() == 77)
+
+        h.spawner.processes[0].exit(FakeAutoProcess.terminatedStatus)
+        await h.host.waitForRetiredSupervisors()
+        #expect(h.pidFile.read() == nil)
+    }
+
+    @Test func pidFileClearedWhenTheChildExitsOnItsOwn() async {
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(processIdentifier: 55) }, sleep: { _ in
+            // Backoff never ends, so the exited child isn't replaced.
+            try await Task.sleep(for: .seconds(3600))
+        })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        #expect(h.pidFile.read() == 55)
+
+        h.spawner.processes[0].exit(1)
+        await waitForState(h.host, .starting)
+        #expect(h.pidFile.read() == nil)
+        h.host.setEnabled(false)
     }
 
     // MARK: Enabling and blocking
@@ -355,7 +452,7 @@ import Testing
         #expect(h.host.state == .off)
 
         // The terminated child's exit is expected, so it is not retried.
-        await settle()
+        await h.host.waitForRetiredSupervisors()
         #expect(h.spawner.commands.count == 1)
         #expect(h.sleeper.durations.isEmpty)
         #expect(h.host.state == .off)

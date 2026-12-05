@@ -3,6 +3,9 @@ import Observation
 
 /// Runs `cswap auto --json` while auto-switch is enabled and not blocked, turning its events into
 /// notifications and restarting it with backoff when it exits unexpectedly.
+///
+/// The running child's pid is kept in `pidFile`, so a later launch can stop it if Waxwane dies
+/// without stopping it (see `OrphanedEngineReaper`).
 @MainActor @Observable
 public final class AutoSwitchHost {
     public enum State: Equatable, Sendable {
@@ -23,8 +26,10 @@ public final class AutoSwitchHost {
     private let spawner: any ProcessSpawning
     private let locator: any ExecutableLocating
     private let notifier: any Notifying
+    private let pidFile: AutoSwitchPIDFile?
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let outputGrace: Duration
     private let onSwitch: @MainActor () -> Void
 
     @ObservationIgnored private var enabled = false
@@ -37,20 +42,31 @@ public final class AutoSwitchHost {
     /// Ends once the child most recently terminated by `halt()` has exited. A new child is only
     /// spawned after this, so two `cswap auto` engines never run at once.
     @ObservationIgnored private var lastHaltedChildExit: Task<Void, Never>?
+    /// Ends once every supervisor `halt()` has given up, and each halted child has exited.
+    @ObservationIgnored private var retiredWork: Task<Void, Never>?
 
+    /// - Parameters:
+    ///   - pidFile: Where to record the running child's pid; nil records nothing.
+    ///   - sleep: Waits out the backoff between restarts.
+    ///   - outputGrace: How long the child's output may stay open after it exits, as when a grandchild
+    ///     holds it, before the host stops reading and treats the exit as final.
     public init(
         spawner: any ProcessSpawning,
         locator: any ExecutableLocating,
         notifier: any Notifying,
+        pidFile: AutoSwitchPIDFile? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        outputGrace: Duration = .seconds(2),
         onSwitch: @escaping @MainActor () -> Void
     ) {
         self.spawner = spawner
         self.locator = locator
         self.notifier = notifier
+        self.pidFile = pidFile
         self.now = now
         self.sleep = sleep
+        self.outputGrace = outputGrace
         self.onSwitch = onSwitch
     }
 
@@ -102,14 +118,34 @@ public final class AutoSwitchHost {
     /// Terminates the child and stops its supervisor from retrying or changing state.
     private func halt() {
         generation += 1
-        supervisor?.cancel()
+        let retired = supervisor
+        retired?.cancel()
         supervisor = nil
-        guard let child else { return }
-        child.terminate()
-        self.child = nil
-        // Unstructured, so cancelling a supervisor that waits on it doesn't cut the wait short.
-        // While this child is exiting no other child exists, so there's never an earlier exit to wait for.
-        lastHaltedChildExit = Task { _ = await child.waitForExit() }
+        var childExit: Task<Void, Never>?
+        if let child {
+            child.terminate()
+            self.child = nil
+            // Unstructured, so cancelling a supervisor that waits on it doesn't cut the wait short.
+            // While this child is exiting no other child exists, so there's never an earlier exit to wait for.
+            let pidFile = pidFile
+            childExit = Task {
+                _ = await child.waitForExit()
+                pidFile?.clear(child.processIdentifier)
+            }
+            lastHaltedChildExit = childExit
+        }
+        let earlier = retiredWork
+        retiredWork = Task {
+            await earlier?.value
+            await retired?.value
+            await childExit?.value
+        }
+    }
+
+    /// Returns once every supervisor given up so far has finished and every halted child has exited.
+    /// Tests use it to check that nothing more happens after a halt.
+    func waitForRetiredSupervisors() async {
+        await retiredWork?.value
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
@@ -132,21 +168,19 @@ public final class AutoSwitchHost {
                     arguments: ["auto", "--json"],
                     environment: locator.childEnvironment))
             } catch {
-                state = .stopped(reason: "Couldn't start cswap auto: \(error.localizedDescription)")
+                state = .stopped(reason: "Couldn't start cswap auto: \(userMessage(for: error))")
                 return
             }
             child = process
+            pidFile?.record(process.processIdentifier)
             state = .running
             let startedAt = now()
 
-            for await line in process.stdoutLines {
-                guard isCurrent(generation) else { break }
-                if let event = AutoSwitchEvent.decode(line: line) { await handle(event) }
-            }
-            let status = await process.waitForExit()
+            let status = await handleEvents(from: process, generation: generation)
             // An exit the host asked for (disable, block or restart) is not a failure.
             guard isCurrent(generation) else { return }
             child = nil
+            pidFile?.clear(process.processIdentifier)
 
             if now().timeIntervalSince(startedAt) >= Self.healthyRunDuration { failures = 0 }
             failures += 1
@@ -162,6 +196,28 @@ public final class AutoSwitchHost {
                 return
             }
         }
+    }
+
+    /// Handles the child's events until it exits, and returns its exit status.
+    ///
+    /// Output normally ends as the child exits. Output still open `outputGrace` after the exit is held
+    /// by a grandchild, and is abandoned so the exit isn't missed.
+    private func handleEvents(from process: any SpawnedProcess, generation: Int) async -> Int32 {
+        let events = Task { [weak self] in
+            for await line in process.stdoutLines {
+                guard let self, self.isCurrent(generation) else { return }
+                if let event = AutoSwitchEvent.decode(line: line) { await self.handle(event) }
+            }
+        }
+        let status = await process.waitForExit()
+        let outputGrace = outputGrace
+        let abandon = Task {
+            guard (try? await Task.sleep(for: outputGrace)) != nil else { return }
+            events.cancel()
+        }
+        await events.value
+        abandon.cancel()
+        return status
     }
 
     private func handle(_ event: AutoSwitchEvent) async {

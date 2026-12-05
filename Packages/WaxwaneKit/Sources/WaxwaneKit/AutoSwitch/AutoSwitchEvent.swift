@@ -25,12 +25,12 @@ public enum AutoSwitchEvent: Equatable, Sendable {
                 trigger: object["trigger"] as? String ?? "",
                 fromNumber: from?["number"] as? Int,
                 toNumber: to?["number"] as? Int,
-                toEmail: to?["email"] as? String,
+                toEmail: nonEmpty(to?["email"]),
                 dryRun: object["dryRun"] as? Bool ?? false)
         case "account-quarantined":
             return .quarantined(
                 number: object["number"] as? Int,
-                email: object["email"] as? String,
+                email: nonEmpty(object["email"]),
                 reason: object["reason"] as? String)
         case "all-exhausted":
             return .allExhausted(earliestResetAt: object["earliestResetAt"] as? String)
@@ -41,5 +41,11 @@ public enum AutoSwitchEvent: Equatable, Sendable {
         default:
             return .other(kind)
         }
+    }
+
+    /// A string value, with an empty one treated as missing.
+    private static func nonEmpty(_ value: Any?) -> String? {
+        guard let string = value as? String, !string.isEmpty else { return nil }
+        return string
     }
 }

@@ -39,15 +39,16 @@ final class FakeAutoProcess: SpawnedProcess {
         output.yield(line)
     }
 
-    /// Closes stdout and exits with `code`; later exits are ignored.
-    func exit(_ code: Int32) {
+    /// Exits with `code`, closing stdout unless `closingOutput` is false, as when a grandchild holds it
+    /// open; later exits are ignored.
+    func exit(_ code: Int32, closingOutput: Bool = true) {
         let first = state.withLock { state -> Bool in
             guard state.exitCode == nil else { return false }
             state.exitCode = code
             return true
         }
         guard first else { return }
-        output.finish()
+        if closingOutput { output.finish() }
         exited.record()
     }
 
@@ -65,12 +66,18 @@ final class FakeAutoProcess: SpawnedProcess {
 }
 
 /// Hands out a fresh `FakeAutoProcess` per spawn, made by `make(spawnIndex)`, and records each spawn.
+/// With a `spawnError`, every spawn records its command and then throws it instead.
 final class FakeAutoSpawner: ProcessSpawning {
     private let make: @Sendable (Int) -> FakeAutoProcess
+    private let spawnError: WaxwaneError?
     private let recorded = Mutex<(commands: [Command], processes: [FakeAutoProcess], overlaps: Int)>(([], [], 0))
     let spawns = Occurrences()
 
-    init(_ make: @escaping @Sendable (Int) -> FakeAutoProcess = { _ in FakeAutoProcess() }) {
+    init(
+        spawnError: WaxwaneError? = nil,
+        _ make: @escaping @Sendable (Int) -> FakeAutoProcess = { FakeAutoProcess(processIdentifier: 1000 + Int32($0)) }
+    ) {
+        self.spawnError = spawnError
         self.make = make
     }
 
@@ -80,6 +87,10 @@ final class FakeAutoSpawner: ProcessSpawning {
     var overlappingSpawns: Int { recorded.withLock { $0.overlaps } }
 
     func spawn(_ command: Command) throws -> any SpawnedProcess {
+        if let spawnError {
+            recorded.withLock { $0.commands.append(command) }
+            throw spawnError
+        }
         let process = recorded.withLock { recorded in
             if recorded.processes.contains(where: { !$0.hasExited }) { recorded.overlaps += 1 }
             let process = make(recorded.processes.count)
