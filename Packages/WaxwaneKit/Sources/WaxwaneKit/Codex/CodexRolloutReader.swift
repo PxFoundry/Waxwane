@@ -7,23 +7,68 @@ public struct CodexRolloutReader: Sendable {
     private static let maxFiles = 20
 
     private let sessionsDirectory: URL
+    private let chunkSize: Int
 
     public init(sessionsDirectory: URL) {
+        self.init(sessionsDirectory: sessionsDirectory, chunkSize: 64 * 1024)
+    }
+
+    init(sessionsDirectory: URL, chunkSize: Int) {
         self.sessionsDirectory = sessionsDirectory
+        self.chunkSize = chunkSize
     }
 
     /// The most recent limits and the modification date of the file they came from, or nil if none are found.
+    ///
+    /// A file that can't be read is skipped, as is a line that doesn't decode; older ones are tried next.
     public func latest() throws -> (CodexRateLimitsRead, Date)? {
         for file in try recentRollouts() {
-            let contents = try String(contentsOf: file.url, encoding: .utf8)
-            for line in contents.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
-                if let limits = Self.decode(line) { return (limits, file.modified) }
-            }
+            if let limits = try? lastLimits(in: file.url) { return (limits, file.modified) }
         }
         return nil
     }
 
     // MARK: Private
+
+    private static let newline = UInt8(ascii: "\n")
+    private static let marker = Data(#""rate_limits""#.utf8)
+
+    /// The last limits record in the file. The file is read backwards in chunks, so a long log isn't
+    /// read whole when its newest record is near the end, which is where Codex appends them.
+    private func lastLimits(in url: URL) throws -> CodexRateLimitsRead? {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var offset = try handle.seekToEnd()
+        // The end of a line whose start hasn't been read yet, as pieces in file order.
+        var tail: [Data] = []
+        while offset > 0 {
+            let size = min(UInt64(chunkSize), offset)
+            offset -= size
+            try handle.seek(toOffset: offset)
+            let chunk = try handle.read(upToCount: Int(size)) ?? Data()
+            var pieces = chunk.split(separator: Self.newline, omittingEmptySubsequences: false)
+            guard pieces.count > 1 else {
+                tail.insert(chunk, at: 0)
+                continue
+            }
+            // The last piece starts after a newline, so with the tail it is a whole line.
+            if let limits = Self.limits(inLine: [pieces.removeLast()] + tail) { return limits }
+            // The first piece's line may start in an earlier chunk.
+            tail = [pieces.removeFirst()]
+            for line in pieces.reversed() {
+                if let limits = Self.limits(inLine: [line]) { return limits }
+            }
+        }
+        // The file's first line.
+        return Self.limits(inLine: tail)
+    }
+
+    /// The limits in a line given as pieces in order, or nil if it has none that decode.
+    private static func limits(inLine pieces: [Data]) -> CodexRateLimitsRead? {
+        let line = pieces.count == 1 ? pieces[0] : pieces.reduce(into: Data()) { $0.append($1) }
+        guard line.range(of: marker) != nil else { return nil }
+        return decode(line)
+    }
 
     private func recentRollouts() throws -> [(url: URL, modified: Date)] {
         guard
@@ -40,9 +85,9 @@ public struct CodexRolloutReader: Sendable {
         return Array(files.sorted { $0.modified > $1.modified }.prefix(Self.maxFiles))
     }
 
-    private static func decode(_ line: Substring) -> CodexRateLimitsRead? {
+    private static func decode(_ line: Data) -> CodexRateLimitsRead? {
         guard
-            let record = try? JSONDecoder().decode(Record.self, from: Data(line.utf8)),
+            let record = try? JSONDecoder().decode(Record.self, from: line),
             let limits = record.payload?.rateLimits,
             limits.primary != nil || limits.secondary != nil
         else { return nil }
