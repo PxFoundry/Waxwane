@@ -143,13 +143,22 @@ public actor CodexHomeStore {
     /// by hand), is only unlisted: it never reaches the filesystem, so it can't resolve to
     /// `codex-homes` itself or to a path outside it.
     ///
-    /// The list is saved first, then the home is journalled until its directory is gone, so a
-    /// directory that can't be deleted, or a crash part-way, leaves it for the launch sweep.
+    /// The home is journalled first, and the removal stops with nothing changed if that fails. Then
+    /// the list is saved, then the directory deleted. A crash before the save leaves the home listed
+    /// (the sweep keeps it and prunes the id); a crash after it, or a directory that can't be
+    /// deleted, leaves it unlisted and journalled for the launch sweep.
     public func remove(id: String) throws {
         guard extras.contains(where: { $0.id == id }) else { return }
-        try save(extras.filter { $0.id != id })
-        guard UUID(uuidString: id) != nil else { return }
-        try? updateJournal { $0.insert(id) }
+        let hasDirectory = UUID(uuidString: id) != nil
+        if hasDirectory { try updateJournal { $0.insert(id) } }
+        do {
+            try save(extras.filter { $0.id != id })
+        } catch {
+            // Still listed; were this to fail, the sweep would only prune the listed id.
+            if hasDirectory { try? updateJournal { $0.remove(id) } }
+            throw error
+        }
+        guard hasDirectory else { return }
         try removeDirectory(id: id)
         try? updateJournal { $0.remove(id) }
     }

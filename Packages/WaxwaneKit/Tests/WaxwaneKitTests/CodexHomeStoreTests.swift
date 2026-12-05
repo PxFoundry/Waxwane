@@ -213,8 +213,10 @@ import Testing
         #expect(await CodexHomeStore(root: root).homes().map(\.id) == ["main"])
     }
 
-    /// The list is saved before the directory goes, so a failed save leaves the home intact; a
-    /// directory left by a crash after the save is unlisted, and the launch sweep removes it.
+    /// The list is saved before the directory goes, so a failed save leaves the home listed and
+    /// intact, and takes it back out of the journal. (Removal journals the home before the save, so a
+    /// directory left by a crash after the save is unlisted but journalled, and the launch sweep
+    /// removes it.)
     @Test func removeKeepsTheDirectoryWhenTheListCantBeSaved() async throws {
         let root = try makeRoot()
         let store = CodexHomeStore(root: root)
@@ -230,6 +232,7 @@ import Testing
 
         #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
         #expect(await store.homes().map(\.id) == ["main", home.id])
+        #expect(try journal(root).isEmpty)
     }
 
     /// Main's email from its last live read is kept with the list; it isn't listed as an extra home.
@@ -395,5 +398,44 @@ import Testing
         #expect(exists(directory))
         #expect(try await CodexHomeStore(root: root).sweepUncommittedHomes() == [home.id])
         #expect(!exists(directory))
+    }
+
+    // MARK: Fix round 2: removal journals before saving
+
+    /// Removal journals the home before the list is saved; if the journal can't be written, nothing
+    /// is changed, so a crash can never leave an unlisted, unjournalled directory behind.
+    @Test func removeChangesNothingWhenTheJournalCantBeWritten() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: "Work")
+        let directory = try #require(await store.directory(for: home))
+        // A non-empty directory where the journal goes makes its write fail, whoever runs the test.
+        try? FileManager.default.removeItem(at: root.appending(path: "codex-pending.json"))
+        try FileManager.default.createDirectory(
+            at: root.appending(path: "codex-pending.json/blocker"), withIntermediateDirectories: true)
+
+        await #expect(throws: (any Error).self) { try await store.remove(id: home.id) }
+
+        #expect(exists(directory))
+        #expect(await store.homes().map(\.id) == ["main", home.id])
+        #expect(await CodexHomeStore(root: root).homes().map(\.id) == ["main", home.id])
+    }
+
+    /// A crash after removal journals the home but before the list is saved leaves it listed and
+    /// journalled; the sweep keeps it, as it's still listed, and prunes the id.
+    @Test func sweepKeepsAListedHomeJournalledByAnInterruptedRemoval() async throws {
+        let root = try makeRoot()
+        let earlier = CodexHomeStore(root: root)
+        let home = try await earlier.createPendingHome()
+        try await earlier.commit(home, displayName: "Work")
+        let directory = try #require(await earlier.directory(for: home))
+        try JSONEncoder().encode([home.id]).write(to: root.appending(path: "codex-pending.json"))
+
+        let store = CodexHomeStore(root: root)
+        #expect(try await store.sweepUncommittedHomes().isEmpty)
+        #expect(exists(directory))
+        #expect(await store.homes().map(\.id) == ["main", home.id])
+        #expect(try journal(root).isEmpty)
     }
 }
