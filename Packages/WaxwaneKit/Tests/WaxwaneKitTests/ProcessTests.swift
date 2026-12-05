@@ -4,25 +4,27 @@ import Testing
 @testable import WaxwaneKit
 
 @Suite struct ProcessTests {
+    private static let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+
     // MARK: ProcessRunner
 
     @Test func runnerCapturesOutput() async throws {
         let result = try await ProcessRunner().run(
-            Command(executable: URL(filePath: "/bin/echo"), arguments: ["hi"]))
+            Command(executable: URL(filePath: "/bin/echo"), arguments: ["hi"], environment: Self.environment))
         #expect(result.stdoutText == "hi\n")
         #expect(result.exitCode == 0)
     }
 
     @Test func runnerPassesStdin() async throws {
         let result = try await ProcessRunner().run(
-            Command(executable: URL(filePath: "/bin/cat"), stdin: Data("y\n".utf8)))
+            Command(executable: URL(filePath: "/bin/cat"), environment: Self.environment, stdin: Data("y\n".utf8)))
         #expect(result.stdoutText == "y\n")
         #expect(result.exitCode == 0)
     }
 
     @Test func runnerCapturesStderrAndExitCode() async throws {
         let result = try await ProcessRunner().run(
-            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo out; echo err >&2; exit 3"]))
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo out; echo err >&2; exit 3"], environment: Self.environment))
         #expect(result.stdoutText == "out\n")
         #expect(String(decoding: result.stderr, as: UTF8.self) == "err\n")
         #expect(result.exitCode == 3)
@@ -31,7 +33,7 @@ import Testing
     @Test func runnerHandlesLargeOutputWithoutDeadlock() async throws {
         let payload = Data(repeating: UInt8(ascii: "x"), count: 1_000_000)
         let result = try await ProcessRunner().run(
-            Command(executable: URL(filePath: "/bin/cat"), stdin: payload, timeout: .seconds(10)))
+            Command(executable: URL(filePath: "/bin/cat"), environment: Self.environment, stdin: payload, timeout: .seconds(10)))
         #expect(result.stdout == payload)
         #expect(result.exitCode == 0)
     }
@@ -41,7 +43,7 @@ import Testing
         let start = clock.now
         await #expect(throws: WaxwaneError.timeout) {
             try await ProcessRunner().run(
-                Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"], timeout: .milliseconds(200)))
+                Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"], environment: Self.environment, timeout: .milliseconds(200)))
         }
         #expect(clock.now - start < .seconds(2))
     }
@@ -51,7 +53,7 @@ import Testing
         let start = clock.now
         await #expect(throws: WaxwaneError.timeout) {
             try await ProcessRunner().run(
-                Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 5 & echo hi"],
+                Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 5 & echo hi"], environment: Self.environment,
                         timeout: .milliseconds(300)))
         }
         #expect(clock.now - start < .seconds(2))
@@ -66,7 +68,7 @@ import Testing
 
     @Test func spawnStreamsLines() async throws {
         let process = try ProcessRunner().spawn(
-            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo a; echo b"]))
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo a; echo b"], environment: Self.environment))
         var lines: [String] = []
         for await line in process.stdoutLines { lines.append(line) }
         #expect(lines == ["a", "b"])
@@ -75,7 +77,7 @@ import Testing
 
     @Test func spawnAcceptsWrittenLines() async throws {
         let process = try ProcessRunner().spawn(
-            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "read x; echo got:$x"]))
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "read x; echo got:$x"], environment: Self.environment))
         try process.writeLine("ping")
         var lines: [String] = []
         for await line in process.stdoutLines { lines.append(line) }
@@ -87,7 +89,7 @@ import Testing
     /// the line must arrive while it waits, not when it exits.
     @Test func spawnDeliversLinesBeforeTheChildExits() async throws {
         let process = try ProcessRunner().spawn(
-            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo first; read x; echo second:$x"]))
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo first; read x; echo second:$x"], environment: Self.environment))
         defer { process.terminate() }
         let lines = Mutex<[String]>([])
         let reader = Task {
@@ -112,7 +114,7 @@ import Testing
 
     @Test func spawnTerminateStopsChild() async throws {
         let process = try ProcessRunner().spawn(
-            Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"]))
+            Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"], environment: Self.environment))
         let clock = ContinuousClock()
         let start = clock.now
         process.terminate()

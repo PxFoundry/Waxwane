@@ -2,8 +2,8 @@ import Foundation
 
 /// A command to run as a child process.
 ///
-/// `environment` is the child's complete environment; nothing is inherited from Waxwane.
-/// Callers normally start from `ExecutableLocating.childEnvironment`.
+/// `environment` is the child's complete environment; nothing is inherited from Waxwane. It has no
+/// default, so every caller chooses one, normally starting from `ExecutableLocating.childEnvironment`.
 public struct Command: Sendable, Equatable {
     public var executable: URL
     public var arguments: [String]
@@ -15,7 +15,7 @@ public struct Command: Sendable, Equatable {
     public init(
         executable: URL,
         arguments: [String] = [],
-        environment: [String: String] = [:],
+        environment: [String: String],
         stdin: Data? = nil,
         timeout: Duration = .seconds(30)
     ) {
