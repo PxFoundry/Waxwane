@@ -304,6 +304,9 @@ import Testing
     static let blocked = StatusLine(
         text: "Auto-switch waiting: turn off claude-swap's menu bar", action: .openSettings, isAttention: false)
     static let running = StatusLine(text: "Auto-switch running", action: nil, isAttention: false)
+    static let checking = StatusLine(text: "Checking claude-swap…", action: nil, isAttention: false)
+    static let unchecked = StatusLine(
+        text: "Auto-switch waiting: couldn't check claude-swap's menu bar", action: .openSettings, isAttention: false)
 
     static let installed = ClaudeSwapInstallState.installed(version: "1.2.0")
 
@@ -319,6 +322,11 @@ import Testing
         StatusCase(autoSwitch: .stopped(reason: "x"), claudeSwap: installed,
                    claudeError: .timeout, expected: stopped),
         StatusCase(autoSwitch: .blocked(reason: "legacy menu bar running"), claudeSwap: installed, expected: blocked),
+        StatusCase(autoSwitch: .blocked(reason: AutoSwitchBlockReason.checking), claudeSwap: nil, expected: checking),
+        StatusCase(autoSwitch: .blocked(reason: AutoSwitchBlockReason.unchecked), claudeSwap: installed,
+                   expected: unchecked),
+        StatusCase(autoSwitch: .blocked(reason: AutoSwitchBlockReason.legacyRunning), claudeSwap: installed,
+                   expected: blocked),
         StatusCase(autoSwitch: .running, claudeSwap: installed, expected: running),
         StatusCase(autoSwitch: .starting, claudeSwap: installed, expected: nil),
         StatusCase(autoSwitch: .off, claudeSwap: installed, expected: nil),

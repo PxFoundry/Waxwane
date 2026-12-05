@@ -404,6 +404,8 @@ private final class GatedHTTP: HTTPFetching {
     private final class Script: Sendable {
         let legacy: Mutex<String>
         let version: Mutex<String>
+        /// Makes `cswap menubar --service-status` time out.
+        let legacyFails = Mutex(false)
         init(legacy: String, version: String) {
             self.legacy = Mutex(legacy)
             self.version = Mutex(version)
@@ -416,7 +418,10 @@ private final class GatedHTTP: HTTPFetching {
         settings: WaxwaneSettings = WaxwaneSettings()
     ) async -> (StatusHarness, Script) {
         let script = Script(legacy: legacy, version: installed)
-        let runner = FakeRunner { command in
+        let runner = FakeRunner(failure: { command in
+            command.arguments == ["menubar", "--service-status"] && script.legacyFails.withLock { $0 }
+                ? WaxwaneError.timeout : nil
+        }) { command in
             let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
             switch command.arguments.first {
             case "--version": return ok("cswap \(script.version.withLock { $0 })\n")
@@ -499,6 +504,42 @@ private final class GatedHTTP: HTTPFetching {
         await h.model.refresh(force: false)
         #expect(h.model.legacy == .installed(running: true, autoSwitchOn: true))
         #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
+    }
+
+    /// Auto-switch stays blocked from launch until claude-swap's menu bar has been checked, so turning
+    /// it on during the check can't start a second engine.
+    @Test func autoSwitchBlockedUntilFirstCheck() async {
+        let (h, _) = await makeStatus(legacy: secondaryLegacyOff)
+        h.autoSwitch.setEnabled(true)
+        #expect(h.autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.checking))
+        await h.model.refresh(force: false)
+        #expect(h.autoSwitch.state != .blocked(reason: AutoSwitchBlockReason.checking))
+        #expect(h.autoSwitch.state != .off)
+    }
+
+    @Test func failedLegacyCheckKeepsAutoSwitchBlocked() async {
+        let (h, script) = await makeStatus(legacy: secondaryLegacyOn)
+        script.legacyFails.withLock { $0 = true }
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        #expect(h.model.legacy == .unknown)
+        #expect(h.autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.unchecked))
+    }
+
+    @Test func failedLegacyCheckBlocksARunningEngine() async {
+        let (h, script) = await makeStatus(legacy: secondaryLegacyOff)
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        #expect(h.autoSwitch.state != .off)
+        #expect(!isBlocked(h.autoSwitch.state))
+        script.legacyFails.withLock { $0 = true }
+        await h.model.refresh(force: false)
+        #expect(h.autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.unchecked))
+    }
+
+    private func isBlocked(_ state: AutoSwitchHost.State) -> Bool {
+        if case .blocked = state { return true }
+        return false
     }
 
     @Test func installedButStoppedLegacyAlsoBlocks() async {

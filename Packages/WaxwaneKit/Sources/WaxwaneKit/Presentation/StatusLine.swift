@@ -32,6 +32,12 @@ public struct StatusLine: Equatable, Sendable {
         switch autoSwitch {
         case .stopped:
             return StatusLine(text: "⚠ Auto-switch stopped — Restart", action: .restartAutoSwitch, isAttention: true)
+        case .blocked(AutoSwitchBlockReason.checking):
+            return StatusLine(text: "Checking claude-swap…", action: nil, isAttention: false)
+        case .blocked(AutoSwitchBlockReason.unchecked):
+            return StatusLine(
+                text: "Auto-switch waiting: couldn't check claude-swap's menu bar", action: .openSettings,
+                isAttention: false)
         case .blocked:
             return StatusLine(
                 text: "Auto-switch waiting: turn off claude-swap's menu bar", action: .openSettings, isAttention: false)

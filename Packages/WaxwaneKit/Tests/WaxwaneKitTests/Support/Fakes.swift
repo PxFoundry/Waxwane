@@ -4,9 +4,15 @@ import Synchronization
 
 final class FakeRunner: ProcessRunning {
     private let handler: @Sendable (Command) -> ProcessResult
+    private let failure: @Sendable (Command) -> (any Error)?
     private let recorded = Mutex<[Command]>([])
 
-    init(_ handler: @escaping @Sendable (Command) -> ProcessResult) {
+    /// - Parameter failure: An error to throw instead of running `command`, or nil to run it.
+    init(
+        failure: @escaping @Sendable (Command) -> (any Error)? = { _ in nil },
+        _ handler: @escaping @Sendable (Command) -> ProcessResult
+    ) {
+        self.failure = failure
         self.handler = handler
     }
 
@@ -14,6 +20,7 @@ final class FakeRunner: ProcessRunning {
 
     func run(_ command: Command) async throws -> ProcessResult {
         recorded.withLock { $0.append(command) }
+        if let error = failure(command) { throw error }
         return handler(command)
     }
 }

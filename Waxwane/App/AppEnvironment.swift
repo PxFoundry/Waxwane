@@ -122,11 +122,14 @@ import WaxwaneKit
 
     // MARK: Startup
 
-    /// Shows the cache, then checks claude-swap (which blocks auto-switch while its own menu bar runs)
-    /// before auto-switch is enabled, so a second engine never starts.
+    /// Shows the cache, starts polling, then checks claude-swap's own menu bar.
     ///
-    /// Polling starts alongside that check rather than after it: `cswap menubar --service-status` can
-    /// take 15 seconds, and live numbers don't depend on it.
+    /// `ClaudeSwapStatusViewModel` blocks auto-switch when it's built, before any UI exists, and only the
+    /// check unblocks it, so a second engine never starts. Enabling auto-switch before the check is
+    /// therefore safe, and shows "Checking claude-swap…" while it runs.
+    ///
+    /// Polling doesn't wait for the check: `cswap menubar --service-status` can take 15 seconds, and live
+    /// numbers don't depend on it.
     private func start() async {
         if let firstLaunchSettings {
             // Field-level, so the update-check fields claude-swap's status writes are kept.
@@ -140,8 +143,8 @@ import WaxwaneKit
         }
         await coordinator.loadCached()
         coordinator.start(interval: settings.settings.refreshInterval)
-        await claudeSwapStatus.refresh(force: false)
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
+        await claudeSwapStatus.refresh(force: false)
     }
 
     // MARK: Menu bar

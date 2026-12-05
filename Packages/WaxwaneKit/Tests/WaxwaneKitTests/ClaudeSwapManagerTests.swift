@@ -150,6 +150,20 @@ private func manager(
         #expect(await m.legacyMenuBarStatus() == .notInstalled)
     }
 
+    @Test(arguments: [WaxwaneError.timeout, .commandFailed(command: "cswap", message: "spawn failed")])
+    func legacyStatusRunnerFailureIsUnknown(_ error: WaxwaneError) async {
+        let runner = FakeRunner(failure: { _ in error }) { _ in ok("") }
+        let m = ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}"))
+        #expect(await m.legacyMenuBarStatus() == .unknown)
+    }
+
+    /// `cswap menubar --service-status` takes about 15 seconds on a real Mac.
+    @Test func legacyStatusAllowsASlowCommand() async {
+        let (m, runner) = manager { _ in ok("Menu bar service is not installed.\n") }
+        _ = await m.legacyMenuBarStatus()
+        #expect(runner.commands.first?.timeout == .seconds(60))
+    }
+
     @Test func legacyStatusParsesStdoutOnFailure() async {
         let (m, _) = manager { _ in ok("Menu bar service is not installed.\n", code: 1) }
         #expect(await m.legacyMenuBarStatus() == .notInstalled)

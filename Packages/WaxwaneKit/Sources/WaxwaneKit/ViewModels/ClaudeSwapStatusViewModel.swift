@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+/// Why auto-switch is blocked, as set by `ClaudeSwapStatusViewModel`.
+public enum AutoSwitchBlockReason {
+    /// Until the first check of claude-swap's own menu bar finishes.
+    public static let checking = "Checking claude-swap…"
+    public static let legacyRunning = "claude-swap menu bar is running"
+    /// The check of claude-swap's own menu bar failed, so it may still be running.
+    public static let unchecked = "Couldn't check claude-swap's menu bar"
+}
+
 /// The state of the separately installed claude-swap tool, and the actions to install, update and
 /// hand over from its own menu bar app.
 @MainActor @Observable
@@ -37,10 +46,13 @@ public final class ClaudeSwapStatusViewModel {
         self.settingsStore = settingsStore
         self.autoSwitch = autoSwitch
         self.now = now
+        // Nothing has checked claude-swap's own menu bar yet; until then it may be auto-switching.
+        autoSwitch.setBlocked(AutoSwitchBlockReason.checking)
     }
 
     /// Detects claude-swap, checks PyPI when a check is due or `force` is set, and reads the legacy
-    /// menu bar status. Auto-switch is blocked while claude-swap's own menu bar service is installed.
+    /// menu bar status. Auto-switch is blocked while claude-swap's own menu bar service is installed, or
+    /// when its status couldn't be read.
     public func refresh(force: Bool) async {
         installState = await manager.detect()
 
@@ -60,10 +72,10 @@ public final class ClaudeSwapStatusViewModel {
 
         let status = await manager.legacyMenuBarStatus()
         legacy = status
-        if case .installed = status {
-            autoSwitch.setBlocked("claude-swap menu bar is running")
-        } else {
-            autoSwitch.setBlocked(nil)
+        switch status {
+        case .installed: autoSwitch.setBlocked(AutoSwitchBlockReason.legacyRunning)
+        case .unknown: autoSwitch.setBlocked(AutoSwitchBlockReason.unchecked)
+        case .notInstalled: autoSwitch.setBlocked(nil)
         }
     }
 

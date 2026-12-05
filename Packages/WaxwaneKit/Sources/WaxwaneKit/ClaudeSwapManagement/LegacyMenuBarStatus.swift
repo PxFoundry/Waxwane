@@ -3,6 +3,9 @@ import Foundation
 /// State of claude-swap's own menu bar service, read from `cswap menubar --service-status`.
 public enum LegacyMenuBarStatus: Equatable, Sendable {
     case notInstalled
+    /// The status couldn't be read, for example because the command timed out. Treat it as possibly
+    /// running.
+    case unknown
     case installed(running: Bool, autoSwitchOn: Bool)
 
     public static func parse(_ text: String) -> LegacyMenuBarStatus {

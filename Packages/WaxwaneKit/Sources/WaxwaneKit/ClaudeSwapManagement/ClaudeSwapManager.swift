@@ -104,12 +104,14 @@ public actor ClaudeSwapManager {
             : .upgraded(from: before, to: after)
     }
 
+    /// Without cswap there's no claude-swap menu bar; a command that fails to run or times out is `.unknown`.
     public func legacyMenuBarStatus() async -> LegacyMenuBarStatus {
         guard let executable = await locator.locate(.cswap) else { return .notInstalled }
+        // The command takes about 15 seconds on a real Mac.
         let command = Command(
             executable: executable, arguments: ["menubar", "--service-status"],
-            environment: locator.childEnvironment)
-        guard let result = try? await runner.run(command) else { return .notInstalled }
+            environment: locator.childEnvironment, timeout: .seconds(60))
+        guard let result = try? await runner.run(command) else { return .unknown }
         return LegacyMenuBarStatus.parse(result.stdoutText)
     }
 
