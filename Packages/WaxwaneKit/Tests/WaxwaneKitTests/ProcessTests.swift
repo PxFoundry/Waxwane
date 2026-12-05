@@ -164,6 +164,44 @@ import Testing
         #expect(command.arguments == ["-lc", "command -v cswap"])
     }
 
+    /// The login shell runs with the child environment, not Waxwane's own.
+    @Test func locatorAsksTheLoginShellWithTheChildEnvironment() async throws {
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("/custom/cswap\n".utf8), stderr: Data()) }
+        let locator = locator(executables: ["/custom/cswap"], runner: runner)
+        _ = await locator.locate(.cswap)
+        let command = try #require(runner.commands.first)
+        #expect(command.environment == locator.childEnvironment)
+    }
+
+    /// Profile scripts can print before the answer; the last line is the path.
+    @Test func locatorTakesTheLastLineOfTheLoginShellsOutput() async {
+        let output = "Welcome back!\nnvm: using node 22\n  /custom/cswap  \n\n"
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(output.utf8), stderr: Data()) }
+        let locator = locator(executables: ["/custom/cswap"], runner: runner)
+        #expect(await locator.locate(.cswap) == URL(filePath: "/custom/cswap"))
+    }
+
+    /// A lookup that was already asking the login shell when `invalidate()` ran doesn't put its
+    /// answer back in the cache.
+    @Test(arguments: [true, false])
+    func locatorDoesNotCacheALookupStartedBeforeInvalidate(found: Bool) async {
+        let runner = GatedShellRunner(answer: found ? "/custom/cswap" : nil)
+        let locator = ExecutableLocator(
+            home: home, overrides: { [:] }, fileIsExecutable: { $0 == "/custom/cswap" }, runner: runner)
+
+        let lookup = Task { await locator.locate(.cswap) }
+        await runner.calls.wait(for: 1)
+        await locator.invalidate()
+        runner.release()
+        #expect(await lookup.value == (found ? URL(filePath: "/custom/cswap") : nil))
+
+        // The next lookup asks again rather than trusting the earlier answer or miss.
+        let again = Task { await locator.locate(.cswap) }
+        runner.release()
+        _ = await again.value
+        #expect(runner.calls.count == 2)
+    }
+
     @Test func locatorIgnoresNonExecutableShellResult() async {
         let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap: aliased to foo\n".utf8), stderr: Data()) }
         let locator = locator(executables: [], runner: runner)
@@ -254,5 +292,27 @@ import Testing
             runner: FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) })
         #expect(locator.childEnvironment["PATH"]?.hasPrefix("/Users/test/.local/bin:") == true)
         #expect(locator.childEnvironment["HOME"] == "/Users/test")
+    }
+}
+
+/// Answers the login shell's `command -v` only once the test calls `release()`, once per call.
+private final class GatedShellRunner: ProcessRunning {
+    let calls = Occurrences()
+    private let releases = Occurrences()
+    private let answer: String?
+
+    init(answer: String?) {
+        self.answer = answer
+    }
+
+    func release() {
+        releases.record()
+    }
+
+    func run(_ command: Command) async throws -> ProcessResult {
+        calls.record()
+        await releases.wait(for: calls.count)
+        guard let answer else { return ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) }
+        return ProcessResult(exitCode: 0, stdout: Data((answer + "\n").utf8), stderr: Data())
     }
 }

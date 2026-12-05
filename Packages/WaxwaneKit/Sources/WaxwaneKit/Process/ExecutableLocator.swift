@@ -33,6 +33,8 @@ public actor ExecutableLocator: ExecutableLocating {
     private var cache: [Tool: URL] = [:]
     /// When the login shell last failed to find each tool.
     private var shellMisses: [Tool: Date] = [:]
+    /// Bumped by `invalidate()`, so a lookup that started before it doesn't record what it found.
+    private var generation = 0
 
     /// - Parameters:
     ///   - overrides: User-chosen paths keyed by `Tool.rawValue`.
@@ -62,18 +64,21 @@ public actor ExecutableLocator: ExecutableLocating {
             if fileIsExecutable(cached.path(percentEncoded: false)) { return cached }
             cache[tool] = nil
         }
-        guard let path = await search(tool) else { return nil }
+        let generation = generation
+        guard let path = await search(tool, generation: generation) else { return nil }
         let url = URL(filePath: path)
-        cache[tool] = url
+        if generation == self.generation { cache[tool] = url }
         return url
     }
 
     public func invalidate() {
         cache = [:]
         shellMisses = [:]
+        generation += 1
     }
 
-    private func search(_ tool: Tool) async -> String? {
+    /// Records a login-shell miss only if no `invalidate()` has happened since `generation`.
+    private func search(_ tool: Tool, generation: Int) async -> String? {
         if let override = overrides()[tool.rawValue], !override.isEmpty {
             let path = expandingTilde(override)
             if fileIsExecutable(path) { return path }
@@ -83,11 +88,10 @@ public actor ExecutableLocator: ExecutableLocating {
             if fileIsExecutable(path) { return path }
         }
         if let miss = shellMisses[tool], now().timeIntervalSince(miss) < Self.shellMissLifetime { return nil }
-        guard let path = await askLoginShell(tool) else {
-            shellMisses[tool] = now()
-            return nil
-        }
-        shellMisses[tool] = nil
+        let path = await askLoginShell(tool)
+        // The actor is re-entered while the shell runs; an `invalidate()` meanwhile wins.
+        guard generation == self.generation else { return path }
+        shellMisses[tool] = path == nil ? now() : nil
         return path
     }
 
