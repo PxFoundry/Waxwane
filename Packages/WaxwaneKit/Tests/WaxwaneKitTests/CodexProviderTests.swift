@@ -123,7 +123,7 @@ import Testing
         let provider = CodexProvider(store: store, connector: { _ in rpc }, rollout: try emptyRollout())
         let accounts = try await provider.accounts(detail: .full)
         #expect(accounts.count == 1)
-        #expect(accounts[0].status == .fetchFailed(message: "timed out"))
+        #expect(accounts[0].status == .fetchFailed(message: "Timed out"))
         #expect(rpc.closeCount == 1)
     }
 
@@ -144,7 +144,7 @@ import Testing
         let main = try #require(accounts.first { $0.id == .codexMain })
         let side = try #require(accounts.first { $0.id == .codex(homeID: extra.id) })
         #expect(main.status == .ok)
-        #expect(side.status == .fetchFailed(message: "timed out"))
+        #expect(side.status == .fetchFailed(message: "Timed out"))
         #expect(side.displayName == "Side")
     }
 
@@ -169,7 +169,7 @@ import Testing
         let provider = CodexProvider(
             store: store, connector: { _ in throw WaxwaneError.timeout }, rollout: try emptyRollout())
         let accounts = try await provider.accounts(detail: .full)
-        #expect(accounts.first?.status == .fetchFailed(message: "timed out"))
+        #expect(accounts.first?.status == .fetchFailed(message: "Timed out"))
     }
 
     @Test func backgroundExcludesCreditDetails() async throws {
@@ -183,5 +183,130 @@ import Testing
         _ = try await CodexProvider(store: store, connector: { _ in full }, rollout: try emptyRollout())
             .accounts(detail: .full)
         #expect(full.limitsParams == [CodexRateLimitsParams(excludeResetCreditDetails: false)])
+    }
+
+    // MARK: Follow-up A4–A6, A9
+
+    private static func accountJSON(_ email: String) -> String {
+        #"{"account":{"email":"\#(email)","planType":"plus","type":"chatgpt","workspaceName":null}}"#
+    }
+
+    /// Windows shorter than an hour, or not a whole number of hours, are labelled in minutes.
+    @Test(arguments: [(30, "30m"), (60, "1h"), (90, "90m"), (120, "2h")])
+    func scopedWindowLabels(minutes: Int, label: String) throws {
+        let limits = try decode(CodexRateLimitsRead.self, #"""
+            {"rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":\#(minutes),"resetsAt":1796508050}}}
+            """#)
+        let account = CodexProvider.makeAccount(
+            home: .main, account: nil, limits: limits, mainEmail: nil, fetchedAt: Self.now)
+        #expect(account.windows.map(\.kind) == [.scoped(name: label)])
+    }
+
+    /// Failure messages are readable, not Swift's description of the error.
+    @Test func failureMessagesAreReadable() async throws {
+        let store = CodexHomeStore(root: try makeRoot())
+        let extra = try await store.createPendingHome()
+        try await store.commit(extra, displayName: "Side")
+        let provider = CodexProvider(
+            store: store,
+            connector: { home in
+                if home == nil { return FakeCodexRPC() }
+                throw WaxwaneError.commandFailed(command: "codex app-server", message: "exited with status 1")
+            },
+            rollout: try emptyRollout())
+        let accounts = try await provider.accounts(detail: .full)
+        let side = try #require(accounts.first { $0.id == .codex(homeID: extra.id) })
+        #expect(side.status == .fetchFailed(message: "exited with status 1"))
+    }
+
+    /// Without Codex installed and with no session logs there is nothing to read for Main, so it isn't
+    /// shown as a failing account. Extra homes still say why they can't be read.
+    @Test func mainIsOmittedWithoutCodexOrSessionLogs() async throws {
+        let store = CodexHomeStore(root: try makeRoot())
+        let missing = CodexProvider(
+            store: store, connector: { _ in throw WaxwaneError.executableNotFound("codex") },
+            rollout: try emptyRollout())
+        #expect(try await missing.accounts(detail: .full).isEmpty)
+
+        let extra = try await store.createPendingHome()
+        try await store.commit(extra, displayName: "Side")
+        let accounts = try await missing.accounts(detail: .full)
+        #expect(accounts.map(\.id) == [.codex(homeID: extra.id)])
+        #expect(accounts.first?.status == .fetchFailed(message: "codex wasn't found"))
+    }
+
+    /// Codex missing but session logs present: Main still shows its session-log reading.
+    @Test func mainUsesSessionLogsWithoutCodex() async throws {
+        let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
+        let provider = CodexProvider(
+            store: CodexHomeStore(root: try makeRoot()),
+            connector: { _ in throw WaxwaneError.executableNotFound("codex") }, rollout: rollout)
+        let accounts = try await provider.accounts(detail: .full)
+        #expect(accounts.map(\.status) == [.sessionLog])
+    }
+
+    /// While Main is read from the session log, its email from the last live read still flags an
+    /// extra home signed in to the same account.
+    @Test func flagsDuplicateWhileMainIsOnTheSessionLog() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let extra = try await store.createPendingHome()
+        try await store.commit(extra, displayName: "Side", email: "side@example.com")
+        let mainRPC = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
+        let sideRPC = FakeCodexRPC(account: Self.accountJSON("Main@Example.com"))
+        _ = try await CodexProvider(
+            store: store, connector: { $0 == nil ? mainRPC : sideRPC }, rollout: try emptyRollout()
+        ).accounts(detail: .full)
+
+        // Next launch: main's app-server read fails and falls back to the session log.
+        let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
+        let provider = CodexProvider(
+            store: CodexHomeStore(root: root),
+            connector: { home in
+                if home == nil { throw WaxwaneError.timeout }
+                return FakeCodexRPC(account: Self.accountJSON("Main@Example.com"))
+            },
+            rollout: rollout)
+        let accounts = try await provider.accounts(detail: .full)
+        let main = try #require(accounts.first { $0.id == .codexMain })
+        let side = try #require(accounts.first { $0.id == .codex(homeID: extra.id) })
+        #expect(main.status == .sessionLog)
+        #expect(side.status == .duplicateOfMain)
+    }
+
+    /// A main home that is read live and signed out clears the remembered email.
+    @Test func signedOutMainClearsTheRememberedEmail() async throws {
+        let store = CodexHomeStore(root: try makeRoot())
+        let extra = try await store.createPendingHome()
+        try await store.commit(extra, displayName: "Side")
+        let signedIn = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
+        let side = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
+        _ = try await CodexProvider(
+            store: store, connector: { $0 == nil ? signedIn : side }, rollout: try emptyRollout()
+        ).accounts(detail: .full)
+        let signedOut = FakeCodexRPC(account: #"{"account":null}"#)
+        _ = try await CodexProvider(
+            store: store, connector: { $0 == nil ? signedOut : side }, rollout: try emptyRollout()
+        ).accounts(detail: .full)
+
+        let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
+        let accounts = try await CodexProvider(
+            store: store, connector: { home in
+                if home == nil { throw WaxwaneError.timeout }
+                return side
+            },
+            rollout: rollout
+        ).accounts(detail: .full)
+        #expect(accounts.first { $0.id == .codex(homeID: extra.id) }?.status == .ok)
+    }
+
+    /// An extra home whose live read reports no account is compared by the email stored when it was
+    /// added.
+    @Test func duplicateUsesTheExtraHomesStoredEmail() throws {
+        let limits = try decode(CodexRateLimitsRead.self, FakeCodexRPC.limitsJSON)
+        let extra = CodexHome(id: "abc", displayName: nil, isMain: false, email: "Main@Example.com")
+        let account = CodexProvider.makeAccount(
+            home: extra, account: nil, limits: limits, mainEmail: "main@example.com", fetchedAt: Self.now)
+        #expect(account.status == .duplicateOfMain)
     }
 }

@@ -21,6 +21,8 @@ public struct CodexProvider: UsageProvider {
         case read(account: CodexAccountRead.Account?, limits: CodexRateLimitsRead, fetchedAt: Date)
         /// The main home's newest limits from Codex's session logs, written at `modified`.
         case sessionLog(limits: CodexRateLimitsRead, modified: Date)
+        /// Codex isn't installed, and for the main home there are no session logs either.
+        case codexNotFound(String)
         case failed(String)
     }
 
@@ -34,11 +36,16 @@ public struct CodexProvider: UsageProvider {
             for await (index, outcome) in group { outcomes[index] = outcome }
         }
 
-        var mainEmail: String?
+        // Main's email from a live read, else from its last live read, for the duplicate flag.
+        let mainEmail: String?
         if case .read(let account, _, _)? = outcomes.first {
             mainEmail = account?.email
+            // Best effort: if it can't be saved, the flag falls back to an older email or none.
+            try? await store.rememberMainEmail(mainEmail)
+        } else {
+            mainEmail = await store.rememberedMainEmail()
         }
-        return zip(homes, outcomes).map { home, outcome in
+        return zip(homes, outcomes).compactMap { home, outcome in
             switch outcome {
             case .read(let account, let limits, let fetchedAt)?:
                 return Self.makeAccount(
@@ -48,6 +55,10 @@ public struct CodexProvider: UsageProvider {
                     home: home, account: nil, limits: limits, mainEmail: nil, fetchedAt: modified)
                 fromLog.status = .sessionLog
                 return fromLog
+            case .codexNotFound(let message)?:
+                // Without Codex or its session logs there is nothing to read for Main, so it isn't
+                // shown as failing. An extra home was added with Codex, so it says why it can't be read.
+                return home.isMain ? nil : Self.failedAccount(home: home, message: message)
             case .failed(let message)?:
                 return Self.failedAccount(home: home, message: message)
             case nil:
@@ -64,8 +75,10 @@ public struct CodexProvider: UsageProvider {
         fetchedAt: Date
     ) -> Account {
         let email = account?.email
-        let isDuplicate = !home.isMain && email != nil && mainEmail != nil
-            && email?.lowercased() == mainEmail?.lowercased()
+        // An extra home that reports no account is compared by the email stored when it was added.
+        let comparedEmail = email ?? home.email
+        let isDuplicate = !home.isMain && comparedEmail != nil && mainEmail != nil
+            && comparedEmail?.lowercased() == mainEmail?.lowercased()
         let plan = limits?.rateLimits.planType ?? account?.planType
         let credits = limits?.rateLimitResetCredits.map { credits in
             ResetCredits(
@@ -111,15 +124,8 @@ public struct CodexProvider: UsageProvider {
             if home.isMain, let (limits, modified) = try? rollout.latest() {
                 return .sessionLog(limits: limits, modified: modified)
             }
-            return .failed(Self.message(for: error))
-        }
-    }
-
-    private static func message(for error: any Error) -> String {
-        switch error as? WaxwaneError {
-        case .timeout?: "timed out"
-        case .rpc(_, let message)?: message
-        default: "\(error)"
+            if case .executableNotFound? = error as? WaxwaneError { return .codexNotFound(userMessage(for: error)) }
+            return .failed(userMessage(for: error))
         }
     }
 
@@ -145,7 +151,8 @@ public struct CodexProvider: UsageProvider {
             switch window.windowDurationMins {
             case 300?: .fiveHour
             case 10080?: .weekly
-            case let minutes?: .scoped(name: "\(minutes / 60)h")
+            case let minutes? where minutes >= 60 && minutes % 60 == 0: .scoped(name: "\(minutes / 60)h")
+            case let minutes?: .scoped(name: "\(minutes)m")
             case nil: .scoped(name: "?")
             }
         return UsageWindow(

@@ -228,4 +228,21 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
         #expect(await store.homes().map(\.id) == ["main", home.id])
     }
+
+    /// Main's email from its last live read is kept with the list; it isn't listed as an extra home.
+    @Test func mainEmailIsRemembered() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: "Work", email: "work@example.com")
+        try await store.rememberMainEmail("main@example.com")
+
+        let reopened = CodexHomeStore(root: root)
+        #expect(await reopened.rememberedMainEmail() == "main@example.com")
+        #expect(await reopened.homes().map(\.id) == ["main", home.id])
+        #expect(await reopened.extraEmails() == ["work@example.com"])
+
+        try await reopened.rememberMainEmail(nil)
+        #expect(await CodexHomeStore(root: root).rememberedMainEmail() == nil)
+    }
 }

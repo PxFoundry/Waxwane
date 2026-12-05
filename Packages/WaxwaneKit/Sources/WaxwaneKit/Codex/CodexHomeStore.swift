@@ -5,8 +5,8 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var displayName: String?
     public var isMain: Bool
-    /// The account's email as read when the home was added; nil for the main home and for homes added
-    /// before Waxwane stored it.
+    /// The account's email as read when the home was added, or nil for homes added before Waxwane
+    /// stored it. The main home's is its email at the last live read, kept by `CodexHomeStore`.
     public var email: String?
 
     public init(id: String, displayName: String?, isMain: Bool, email: String? = nil) {
@@ -21,7 +21,8 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
 
 /// Keeps the list of extra Codex homes, and the private directories they live in, under `root`.
 ///
-/// Only the list is stored; Waxwane never opens anything Codex writes into a home, credentials included.
+/// Only the list is stored, with the main account's email from its last live read; Waxwane never
+/// opens anything Codex writes into a home, credentials included.
 public actor CodexHomeStore {
     private static let listName = "codex-accounts.json"
     /// The prefix of a list file that couldn't be read, moved aside so a save doesn't overwrite it.
@@ -29,6 +30,8 @@ public actor CodexHomeStore {
 
     private let root: URL
     private var extras: [CodexHome]
+    /// The main account's email at its last live read, or nil if it was signed out or never read.
+    private var mainEmail: String?
     /// False when the list file existed at launch but couldn't be read; then every home would look
     /// uncommitted.
     private let listIsReadable: Bool
@@ -46,6 +49,7 @@ public actor CodexHomeStore {
         let data = try? Data(contentsOf: file)
         let stored = data.flatMap { try? JSONDecoder().decode([CodexHome].self, from: $0) }
         extras = (stored ?? []).filter { !$0.isMain }
+        mainEmail = stored?.first { $0.isMain }?.email
         listIsReadable = stored != nil || !FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
         listNeedsSettingAside = !listIsReadable
     }
@@ -76,6 +80,24 @@ public actor CodexHomeStore {
             [.posixPermissions: 0o700], ofItemAtPath: directory.path(percentEncoded: false))
         pendingIDs.insert(home.id)
         return home
+    }
+
+    /// The main account's email at its last live read, for when it can't be read live.
+    public func rememberedMainEmail() -> String? {
+        mainEmail
+    }
+
+    /// Records the main account's email from a live read; nil when it is signed out.
+    public func rememberMainEmail(_ email: String?) throws {
+        guard email != mainEmail else { return }
+        let previous = mainEmail
+        mainEmail = email
+        do {
+            try save(extras)
+        } catch {
+            mainEmail = previous
+            throw error
+        }
     }
 
     /// The lowercased emails stored for the extra homes.
@@ -161,7 +183,8 @@ public actor CodexHomeStore {
         try setAsideUnreadableList()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(homes).write(to: listFile, options: .atomic)
+        let main = mainEmail.map { [CodexHome(id: CodexHome.main.id, displayName: nil, isMain: true, email: $0)] }
+        try encoder.encode((main ?? []) + homes).write(to: listFile, options: .atomic)
         extras = homes
     }
 
