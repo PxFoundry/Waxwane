@@ -39,7 +39,7 @@ public struct CodexRolloutReader: Sendable {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var offset = try handle.seekToEnd()
-        // The end of a line whose start hasn't been read yet, as pieces in file order.
+        // The end of a line whose start hasn't been read yet, as pieces in reverse file order.
         var tail: [Data] = []
         while offset > 0 {
             let size = min(UInt64(chunkSize), offset)
@@ -48,11 +48,12 @@ public struct CodexRolloutReader: Sendable {
             let chunk = try handle.read(upToCount: Int(size)) ?? Data()
             var pieces = chunk.split(separator: Self.newline, omittingEmptySubsequences: false)
             guard pieces.count > 1 else {
-                tail.insert(chunk, at: 0)
+                tail.append(chunk)
                 continue
             }
             // The last piece starts after a newline, so with the tail it is a whole line.
-            if let limits = Self.limits(inLine: [pieces.removeLast()] + tail) { return limits }
+            tail.append(pieces.removeLast())
+            if let limits = Self.limits(inLine: tail.reversed()) { return limits }
             // The first piece's line may start in an earlier chunk.
             tail = [pieces.removeFirst()]
             for line in pieces.reversed() {
@@ -60,10 +61,10 @@ public struct CodexRolloutReader: Sendable {
             }
         }
         // The file's first line.
-        return Self.limits(inLine: tail)
+        return Self.limits(inLine: tail.reversed())
     }
 
-    /// The limits in a line given as pieces in order, or nil if it has none that decode.
+    /// The limits in a line given as pieces in file order, or nil if it has none that decode.
     private static func limits(inLine pieces: [Data]) -> CodexRateLimitsRead? {
         let line = pieces.count == 1 ? pieces[0] : pieces.reduce(into: Data()) { $0.append($1) }
         guard line.range(of: marker) != nil else { return nil }

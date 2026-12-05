@@ -111,6 +111,8 @@ import Testing
             try? FileManager.default.setAttributes(
                 [.posixPermissions: 0o600], ofItemAtPath: locked.path(percentEncoded: false))
         }
+        // The precondition: the file really can't be read (it can be when run as root).
+        try #require(!FileManager.default.isReadableFile(atPath: locked.path(percentEncoded: false)))
 
         #expect(used(try CodexRolloutReader(sessionsDirectory: sessions).latest()) == 13)
     }
@@ -135,5 +137,34 @@ import Testing
         try write(lines: [Self.record(used: 23), Self.noLimits], named: "a", in: sessions, modified: Self.base)
         let reader = CodexRolloutReader(sessionsDirectory: sessions, chunkSize: chunkSize)
         #expect(used(try reader.latest()) == 23)
+    }
+
+    /// A record with multi-byte UTF-8 characters is put back together byte by byte.
+    @Test func multiByteRecordSplitAtEveryByte() throws {
+        let sessions = try makeSessions()
+        let record = #"{"type":"event_msg","payload":{"type":"token_count","note":"café ✓ 限度 🌖","rate_limits":{"limit_name":"Plüs ✓","primary":{"used_percent":31,"window_minutes":300,"resets_at":1796508050}}}}"#
+        try write(lines: [Self.noLimits, record, Self.noLimits], named: "a", in: sessions, modified: Self.base)
+        let reader = CodexRolloutReader(sessionsDirectory: sessions, chunkSize: 1)
+        #expect(used(try reader.latest()) == 31)
+    }
+
+    /// An empty log has no record; an older log is read instead.
+    @Test func emptyFileIsSkipped() throws {
+        let sessions = try makeSessions()
+        try write(Data(), named: "newer", in: sessions, modified: Self.base.addingTimeInterval(60))
+        #expect(try CodexRolloutReader(sessionsDirectory: sessions).latest() == nil)
+
+        try write(lines: [Self.record(used: 32)], named: "older", in: sessions, modified: Self.base)
+        #expect(used(try CodexRolloutReader(sessionsDirectory: sessions).latest()) == 32)
+    }
+
+    /// The record itself can be the last line, with no newline after it.
+    @Test(arguments: [1, 7, 4096])
+    func recordAsUnterminatedLastLine(chunkSize: Int) throws {
+        let sessions = try makeSessions()
+        let contents = [Self.record(used: 33), Self.noLimits, Self.record(used: 34)].joined(separator: "\n")
+        try write(Data(contents.utf8), named: "a", in: sessions, modified: Self.base)
+        let reader = CodexRolloutReader(sessionsDirectory: sessions, chunkSize: chunkSize)
+        #expect(used(try reader.latest()) == 34)
     }
 }
