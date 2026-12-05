@@ -34,6 +34,9 @@ public final class AutoSwitchHost {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var supervisor: Task<Void, Never>?
     @ObservationIgnored private var child: (any SpawnedProcess)?
+    /// Ends once the child most recently terminated by `halt()` has exited. A new child is only
+    /// spawned after this, so two `cswap auto` engines never run at once.
+    @ObservationIgnored private var lastHaltedChildExit: Task<Void, Never>?
 
     public init(
         spawner: any ProcessSpawning,
@@ -88,7 +91,10 @@ public final class AutoSwitchHost {
         halt()
         state = .starting
         let generation = self.generation
+        let previousExit = lastHaltedChildExit
         supervisor = Task { [weak self] in
+            // A child stopping gracefully can outlive SIGTERM by a couple of seconds.
+            await previousExit?.value
             await self?.supervise(generation: generation)
         }
     }
@@ -98,8 +104,12 @@ public final class AutoSwitchHost {
         generation += 1
         supervisor?.cancel()
         supervisor = nil
-        child?.terminate()
-        child = nil
+        guard let child else { return }
+        child.terminate()
+        self.child = nil
+        // Unstructured, so cancelling a supervisor that waits on it doesn't cut the wait short.
+        // While this child is exiting no other child exists, so there's never an earlier exit to wait for.
+        lastHaltedChildExit = Task { _ = await child.waitForExit() }
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
@@ -108,7 +118,7 @@ public final class AutoSwitchHost {
 
     private func supervise(generation: Int) async {
         var failures = 0
-        while true {
+        while isCurrent(generation) {
             guard let executable = await locator.locate(.cswap) else {
                 if isCurrent(generation) { state = .stopped(reason: "cswap not found") }
                 return
@@ -151,7 +161,6 @@ public final class AutoSwitchHost {
             } catch {
                 return
             }
-            guard isCurrent(generation) else { return }
         }
     }
 

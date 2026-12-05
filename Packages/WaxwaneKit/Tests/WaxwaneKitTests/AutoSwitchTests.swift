@@ -27,7 +27,8 @@ import Testing
     private func makeHost(
         spawner: FakeAutoSpawner = FakeAutoSpawner(),
         locator: FakeLocator = FakeLocator(),
-        clock: ManualClock = ManualClock()
+        clock: ManualClock = ManualClock(),
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) -> Harness {
         let notifier = RecordingNotifier()
         let sleeper = InstantSleeper()
@@ -37,7 +38,7 @@ import Testing
             locator: locator,
             notifier: notifier,
             now: { clock.now() },
-            sleep: { try await sleeper.sleep($0) },
+            sleep: sleep ?? { try await sleeper.sleep($0) },
             onSwitch: { switches.record() }
         )
         return Harness(host: host, spawner: spawner, notifier: notifier, sleeper: sleeper, switches: switches)
@@ -45,6 +46,11 @@ import Testing
 
     private func waitForState(_ host: AutoSwitchHost, _ expected: AutoSwitchHost.State) async {
         for await state in Observations({ host.state }) where state == expected { return }
+    }
+
+    /// Lets queued main-actor work run, such as a superseded supervisor handling its child's exit.
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
     }
 
     // MARK: Decoding
@@ -234,7 +240,80 @@ import Testing
         #expect(h.spawner.processes[5].terminated)
         #expect(!h.spawner.processes[6].terminated)
         #expect(h.host.state == .running)
+
+        // The terminated child's exit was asked for: it is neither a failure nor a reason to respawn.
+        await settle()
+        #expect(h.spawner.commands.count == 7)
+        #expect(h.sleeper.durations.count == 4)
+        #expect(h.spawner.overlappingSpawns == 0)
+        #expect(h.host.state == .running)
         h.host.setEnabled(false)
+    }
+
+    enum Cycle: CaseIterable, Sendable {
+        case restart, restartTwice, disableThenEnable, blockThenUnblock
+    }
+
+    @Test(arguments: Cycle.allCases)
+    func newChildWaitsForOldChildToExit(_ cycle: Cycle) async {
+        // Each child keeps running after SIGTERM until the test lets it exit.
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false) })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+
+        switch cycle {
+        case .restart:
+            h.host.restart()
+        case .restartTwice:
+            h.host.restart()
+            await settle()
+            h.host.restart()
+        case .disableThenEnable:
+            h.host.setEnabled(false)
+            h.host.setEnabled(true)
+        case .blockThenUnblock:
+            h.host.setBlocked("claude-swap menu bar is running")
+            h.host.setBlocked(nil)
+        }
+        #expect(h.spawner.processes[0].terminated)
+        await settle()
+        #expect(h.spawner.commands.count == 1)
+        #expect(h.host.state == .starting)
+
+        h.spawner.processes[0].exit(FakeAutoProcess.terminatedStatus)
+        await h.spawner.spawns.wait(for: 2)
+        #expect(h.spawner.overlappingSpawns == 0)
+        #expect(h.host.state == .running)
+
+        await settle()
+        #expect(h.spawner.commands.count == 2)
+        #expect(h.sleeper.durations.isEmpty)
+        h.host.setEnabled(false)
+    }
+
+    @Test(arguments: [false, true])
+    func haltDuringBackoffDoesNotRespawn(byBlocking: Bool) async {
+        let sleeper = GatedSleeper()
+        let h = makeHost(
+            spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitCode: 1) },
+            sleep: { try await sleeper.sleep($0) })
+        h.host.setEnabled(true)
+        await sleeper.sleeps.wait(for: 1)
+        #expect(h.host.state == .starting)
+
+        if byBlocking {
+            h.host.setBlocked("claude-swap menu bar is running")
+        } else {
+            h.host.setEnabled(false)
+        }
+        // The backoff sleep ends normally, as if it was already finishing when the host halted.
+        sleeper.release()
+        await sleeper.wakes.wait(for: 1)
+        await settle()
+
+        #expect(h.spawner.commands.count == 1)
+        #expect(sleeper.durations == [.seconds(1)])
+        #expect(h.host.state == (byBlocking ? .blocked(reason: "claude-swap menu bar is running") : .off))
     }
 
     // MARK: Enabling and blocking
@@ -276,7 +355,7 @@ import Testing
         #expect(h.host.state == .off)
 
         // The terminated child's exit is expected, so it is not retried.
-        for _ in 0..<10 { await Task.yield() }
+        await settle()
         #expect(h.spawner.commands.count == 1)
         #expect(h.sleeper.durations.isEmpty)
         #expect(h.host.state == .off)

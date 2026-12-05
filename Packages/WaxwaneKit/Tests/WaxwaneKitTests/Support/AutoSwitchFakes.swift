@@ -6,6 +6,8 @@ import Synchronization
 ///
 /// Created with an `exitCode`, it prints `lines` and exits at once. Without one it keeps running
 /// until the test calls `exit(_:)` or the host calls `terminate()`; `emit(_:)` prints more lines.
+/// With `exitsOnTerminate` false, `terminate()` only asks: the process keeps running until `exit(_:)`,
+/// like a child that shuts down slowly on SIGTERM.
 final class FakeAutoProcess: SpawnedProcess {
     /// The status `terminate()` exits with, as for SIGTERM.
     static let terminatedStatus: Int32 = 143
@@ -13,6 +15,7 @@ final class FakeAutoProcess: SpawnedProcess {
     let stdoutLines: AsyncStream<String>
     private let output: AsyncStream<String>.Continuation
     private let exited = Occurrences()
+    private let exitsOnTerminate: Bool
     private let state = Mutex(State())
 
     private struct State {
@@ -20,13 +23,15 @@ final class FakeAutoProcess: SpawnedProcess {
         var terminated = false
     }
 
-    init(lines: [String] = [], exitCode: Int32? = nil) {
+    init(lines: [String] = [], exitCode: Int32? = nil, exitsOnTerminate: Bool = true) {
         (stdoutLines, output) = AsyncStream.makeStream(of: String.self)
+        self.exitsOnTerminate = exitsOnTerminate
         for line in lines { output.yield(line) }
         if let exitCode { exit(exitCode) }
     }
 
     var terminated: Bool { state.withLock { $0.terminated } }
+    var hasExited: Bool { state.withLock { $0.exitCode != nil } }
 
     func emit(_ line: String) {
         output.yield(line)
@@ -48,7 +53,7 @@ final class FakeAutoProcess: SpawnedProcess {
 
     func terminate() {
         state.withLock { $0.terminated = true }
-        exit(Self.terminatedStatus)
+        if exitsOnTerminate { exit(Self.terminatedStatus) }
     }
 
     func waitForExit() async -> Int32 {
@@ -60,7 +65,7 @@ final class FakeAutoProcess: SpawnedProcess {
 /// Hands out a fresh `FakeAutoProcess` per spawn, made by `make(spawnIndex)`, and records each spawn.
 final class FakeAutoSpawner: ProcessSpawning {
     private let make: @Sendable (Int) -> FakeAutoProcess
-    private let recorded = Mutex<(commands: [Command], processes: [FakeAutoProcess])>(([], []))
+    private let recorded = Mutex<(commands: [Command], processes: [FakeAutoProcess], overlaps: Int)>(([], [], 0))
     let spawns = Occurrences()
 
     init(_ make: @escaping @Sendable (Int) -> FakeAutoProcess = { _ in FakeAutoProcess() }) {
@@ -69,9 +74,12 @@ final class FakeAutoSpawner: ProcessSpawning {
 
     var commands: [Command] { recorded.withLock { $0.commands } }
     var processes: [FakeAutoProcess] { recorded.withLock { $0.processes } }
+    /// Spawns made while an earlier process had not yet exited.
+    var overlappingSpawns: Int { recorded.withLock { $0.overlaps } }
 
     func spawn(_ command: Command) throws -> any SpawnedProcess {
         let process = recorded.withLock { recorded in
+            if recorded.processes.contains(where: { !$0.hasExited }) { recorded.overlaps += 1 }
             let process = make(recorded.processes.count)
             recorded.commands.append(command)
             recorded.processes.append(process)
@@ -108,6 +116,30 @@ final class InstantSleeper: Sendable {
 
     func sleep(_ duration: Duration) async throws {
         recorded.withLock { $0.append(duration) }
+    }
+}
+
+/// A `sleep` that records each requested duration and returns only once the test calls `release()`,
+/// even if the sleeping task is cancelled, like a sleep that was already finishing.
+final class GatedSleeper: Sendable {
+    private let recorded = Mutex<[Duration]>([])
+    private let gate = Occurrences()
+    let sleeps = Occurrences()
+    let wakes = Occurrences()
+
+    var durations: [Duration] { recorded.withLock { $0 } }
+
+    func sleep(_ duration: Duration) async throws {
+        recorded.withLock { $0.append(duration) }
+        sleeps.record()
+        // Unstructured, so cancelling the sleeper's task doesn't end the wait.
+        let gate = gate
+        await Task { await gate.wait(for: 1) }.value
+        wakes.record()
+    }
+
+    func release() {
+        gate.record()
     }
 }
 
