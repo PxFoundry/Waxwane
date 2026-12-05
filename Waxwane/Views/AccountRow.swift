@@ -33,10 +33,11 @@ struct AccountRow: View {
                         .foregroundStyle(Theme.link)
                 }
             }
-            if let usage = row.usageLine {
-                Text(Self.styledUsage(usage))
+            if !row.usageSegments.isEmpty {
+                Text(Self.styledUsage(row.usageSegments))
                     .font(Theme.caption)
                     .padding(.top, 7)
+                    .accessibilityLabel(row.usageLine ?? "")
             }
             if let reset = row.resetLine {
                 Text(reset)
@@ -59,20 +60,18 @@ struct AccountRow: View {
         .opacity(row.isDimmed ? 0.5 : 1)
     }
 
-    /// "5h 16% used · Weekly 33% used", with each segment's leading label dimmer than its value.
-    private static func styledUsage(_ line: String) -> AttributedString {
+    /// "5h 16% used · Weekly 33% used", with each label dimmer than its value.
+    private static func styledUsage(_ segments: [UsageSegment]) -> AttributedString {
         func run(_ text: String, _ color: Color) -> AttributedString {
             var run = AttributedString(text)
             run.foregroundColor = color
             return run
         }
         var styled = AttributedString()
-        for (index, segment) in line.components(separatedBy: " · ").enumerated() {
+        for (index, segment) in segments.enumerated() {
             if index > 0 { styled += run(" · ", Theme.label) }
-            let parts = segment.split(separator: " ", maxSplits: 1).map(String.init)
-            guard let label = parts.first else { continue }
-            styled += run(label, Theme.label)
-            if parts.count > 1 { styled += run(" " + parts[1], Theme.value) }
+            styled += run(segment.label, Theme.label)
+            styled += run(" " + segment.value, Theme.value)
         }
         return styled
     }

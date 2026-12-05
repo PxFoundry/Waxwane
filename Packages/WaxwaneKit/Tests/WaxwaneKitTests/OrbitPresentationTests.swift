@@ -90,6 +90,8 @@ import Testing
         #expect(h.glyph == "✳")
         #expect(h.name == "Personal")
         #expect(h.isActive)
+        #expect(h.activeTag == "Active")
+        #expect(h.pausedTag == nil)
         #expect(h.ringText == "38%")
         #expect(h.ringFraction == 0.38)
         #expect(h.ringCaption == "5h used")
@@ -120,10 +122,14 @@ import Testing
         let paused = hero(claude(3, active: true, disabled: true))
         #expect(paused.id == AccountID(rawValue: "claude:3:Claude"))
         #expect(paused.isDisabled)
+        #expect(paused.activeTag == "Active")
+        #expect(paused.pausedTag == "Paused")
 
         let main = hero(codex(.codexMain))
         #expect(main.agent == .codex)
         #expect(!main.isDisabled)
+        #expect(main.activeTag == nil)
+        #expect(main.pausedTag == nil)
     }
 
     @Test func heroWeeklyResetLine() {
@@ -184,6 +190,10 @@ import Testing
         #expect(work.title == "Claude · Work")
         #expect(work.glyph == "✳")
         #expect(work.usageLine == "5h 16% used · Weekly 33% used")
+        #expect(work.usageSegments == [
+            UsageSegment(label: "5h", value: "16% used"),
+            UsageSegment(label: "Weekly", value: "33% used"),
+        ])
         #expect(work.resetLine == "Next reset in 1h 42m")
         #expect(work.showsSwitch)
         #expect(work.creditsChip == nil)
@@ -205,12 +215,18 @@ import Testing
             UsageWindow(kind: .weekly, usedPercent: 33, resetsAt: minutes(3000)),
         ])
         #expect(row(both, display: .remaining).usageLine == "5h 84% left · Weekly 67% left")
+        #expect(row(both, display: .remaining).usageSegments == [
+            UsageSegment(label: "5h", value: "84% left"),
+            UsageSegment(label: "Weekly", value: "67% left"),
+        ])
 
         let weeklyOnly = claude(2, windows: [UsageWindow(kind: .weekly, usedPercent: 33)])
         #expect(row(weeklyOnly).usageLine == "Weekly 33% used")
+        #expect(row(weeklyOnly).usageSegments == [UsageSegment(label: "Weekly", value: "33% used")])
         #expect(row(weeklyOnly).resetLine == nil)
 
         #expect(row(claude(2)).usageLine == nil)
+        #expect(row(claude(2)).usageSegments.isEmpty)
     }
 
     @Test func rowResetLineSkipsPassedResets() {

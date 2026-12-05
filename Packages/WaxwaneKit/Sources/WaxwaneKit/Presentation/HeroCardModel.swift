@@ -10,6 +10,10 @@ public struct HeroCardModel: Equatable, Sendable {
     public var name: String
     public var isActive: Bool
     public var isDisabled: Bool
+    /// "Active" for the active account, shown after the name.
+    public var activeTag: String?
+    /// "Paused" for an account disabled for auto-switch, as on the account rows.
+    public var pausedTag: String?
 
     // 5-hour window; the text fields are nil when there's no reading.
     public var ringFraction: Double
@@ -86,6 +90,8 @@ public struct HeroCardModel: Equatable, Sendable {
             name: a.displayName,
             isActive: a.isActive,
             isDisabled: a.isDisabled,
+            activeTag: a.isActive ? "Active" : nil,
+            pausedTag: a.isDisabled ? "Paused" : nil,
             ringFraction: fraction(fiveHour),
             ringText: shown(fiveHour).map(formatter.percent),
             ringCaption: display == .used ? "5h used" : "5h left",

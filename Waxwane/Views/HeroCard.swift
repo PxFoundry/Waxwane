@@ -63,14 +63,13 @@ struct HeroCard: View {
 
     private var nameLine: some View {
         var line = AttributedString(hero.name)
-        if hero.isActive {
-            line += AttributedString(" · ")
-            var active = AttributedString("Active")
+        if let activeTag = hero.activeTag {
+            var active = AttributedString(activeTag)
             active.foregroundColor = Theme.accentSoft
-            line += active
+            line += AttributedString(" · ") + active
         }
-        if hero.isDisabled {
-            line += AttributedString(" · Paused")
+        if let pausedTag = hero.pausedTag {
+            line += AttributedString(" · " + pausedTag)
         }
         return Text(line)
             .font(Theme.body)
