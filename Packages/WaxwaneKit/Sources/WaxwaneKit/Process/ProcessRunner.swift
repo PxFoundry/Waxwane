@@ -2,37 +2,76 @@ import Foundation
 import Synchronization
 
 /// Runs and spawns child processes with Foundation's `Process`.
+///
+/// `Process` starts each child as the leader of a new process group. `run()` relies on that: a timeout
+/// or cancellation signals the whole group, so grandchildren stop too. `terminate()` on a spawned
+/// process stops the child the way `Process.terminate()` does.
 public struct ProcessRunner: ProcessRunning, ProcessSpawning {
-    public init() {}
+    /// After the deadline, how long output may keep arriving from a child that has already exited.
+    /// Output held open longer than this belongs to a grandchild, and the run times out.
+    static let outputDrainGrace: Duration = .milliseconds(250)
+
+    /// Waits out a run's timeout; tests replace it to fire the watchdog at a chosen moment.
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    public init() {
+        self.init(sleep: { try await Task.sleep(for: $0) })
+    }
+
+    init(sleep: @escaping @Sendable (Duration) async throws -> Void) {
+        self.sleep = sleep
+    }
 
     public func run(_ command: Command) async throws -> ProcessResult {
+        try await run(command, lines: nil)
+    }
+
+    public func run(
+        _ command: Command, onOutputLine: @escaping @Sendable (String) -> Void
+    ) async throws -> ProcessResult {
+        try await run(command, lines: onOutputLine)
+    }
+
+    public func spawn(_ command: Command) throws -> any SpawnedProcess {
+        try LineProcess(command)
+    }
+
+    private func run(_ command: Command, lines: (@Sendable (String) -> Void)?) async throws -> ProcessResult {
         let stdout = Pipe()
         let stderr = Pipe()
         let stdin = command.stdin.map { _ in Pipe() }
-        let child = Child(command, stdin: stdin ?? FileHandle.nullDevice, stdout: stdout, stderr: stderr)
+        let child = Child(
+            command, stdin: stdin ?? FileHandle.nullDevice, stdout: stdout, stderr: stderr, stopsProcessGroup: true)
         try child.launch()
 
-        // Read both streams and write stdin concurrently, so a child that fills one
-        // pipe while we're busy with another can't deadlock.
-        let output = PipeReader(stdout.fileHandleForReading)
-        let errors = PipeReader(stderr.fileHandleForReading)
-        let input: PipeWriter? = if let stdin, let data = command.stdin {
-            PipeWriter(stdin.fileHandleForWriting, data: data)
-        } else {
-            nil
+        // Read both streams and write stdin concurrently, so a child that fills one pipe while we're
+        // busy with another can't deadlock. Both readers report lines on one queue, so they never overlap.
+        let lineQueue = DispatchQueue(label: "app.pxfoundry.waxwane.process-output")
+        let output = PipeReader(stdout.fileHandleForReading, queue: lineQueue, onLine: lines)
+        let errors = PipeReader(stderr.fileHandleForReading, queue: lineQueue, onLine: lines)
+        let input = stdin.map { PipeWriter($0.fileHandleForWriting) }
+        if let input, let data = command.stdin {
+            input.write(data)
+            input.finish()
         }
+        // stdin belongs to this run: nothing more is written once it returns, even to a grandchild.
+        defer { input?.stop() }
 
-        // The deadline covers the reads as well as the exit: a grandchild that inherited
-        // the pipes can keep them open after the child itself has exited.
+        // The deadline covers the reads as well as the exit: a grandchild that inherited the pipes can
+        // keep them open after the child itself has exited.
         let abort: @Sendable () -> Void = {
             child.stop()
             output.stop()
             errors.stop()
             input?.stop()
         }
+        let outcome = RunOutcome()
+        let sleep = sleep
         let watchdog = Task {
-            try await Task.sleep(for: command.timeout)
-            abort()
+            guard (try? await sleep(command.timeout)) != nil else { return }
+            // A child that has exited by the deadline keeps its real exit, so long as its output ends.
+            if child.hasExited, (try? await Task.sleep(for: Self.outputDrainGrace)) == nil { return }
+            if outcome.timeOut() { abort() }
         }
         let result = await withTaskCancellationHandler {
             let exitCode = await child.waitForExit()
@@ -41,13 +80,32 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
             abort()
         }
         watchdog.cancel()
-        if (try? await watchdog.value) != nil { throw WaxwaneError.timeout }
+        guard outcome.complete() else { throw WaxwaneError.timeout }
         try Task.checkCancellation()
         return result
     }
+}
 
-    public func spawn(_ command: Command) throws -> any SpawnedProcess {
-        try LineProcess(command)
+/// Whether a run finished or timed out, whichever happened first.
+private final class RunOutcome: Sendable {
+    private enum State { case running, completed, timedOut }
+
+    private let state = Mutex(State.running)
+
+    /// Records that the run finished; returns false if it had already timed out.
+    func complete() -> Bool {
+        state.withLock { state in
+            if state == .running { state = .completed }
+            return state == .completed
+        }
+    }
+
+    /// Records that the deadline passed; returns false if the run had already finished.
+    func timeOut() -> Bool {
+        state.withLock { state in
+            if state == .running { state = .timedOut }
+            return state == .timedOut
+        }
     }
 }
 
@@ -56,23 +114,37 @@ private final class PipeReader: Sendable {
     private let channel: DispatchIO
     private let result = Promise<Data>()
 
-    init(_ handle: FileHandle) {
-        // The channel owns its own descriptor, so closing it can't race the FileHandle's.
-        let fd = dup(handle.fileDescriptor)
-        try? handle.close()
-        let channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
+    /// - Parameter onLine: Called on `queue` with each line as it arrives.
+    init(_ handle: FileHandle, queue: DispatchQueue, onLine: (@Sendable (String) -> Void)?) {
+        let channel = Self.channel(reading: handle)
         self.channel = channel
         let result = result
-        let buffer = Mutex(Data())
-        channel.read(offset: 0, length: Int.max, queue: .global()) { done, chunk, _ in
+        let state = Mutex((data: Data(), lines: LineSplitter()))
+        channel.read(offset: 0, length: Int.max, queue: queue) { done, chunk, _ in
             if let chunk, !chunk.isEmpty {
-                buffer.withLock { $0.append(contentsOf: chunk) }
+                let lines = state.withLock { state -> [String] in
+                    state.data.append(contentsOf: chunk)
+                    return onLine == nil ? [] : state.lines.append(chunk)
+                }
+                lines.forEach { onLine?($0) }
             }
             if done {
-                result.resolve(buffer.withLock { $0 })
+                let (data, last) = state.withLock { state in (state.data, state.lines.finish()) }
+                if let last { onLine?(last) }
+                result.resolve(data)
                 channel.close()
             }
         }
+    }
+
+    /// A channel that delivers whatever has arrived, rather than waiting to fill a buffer, on a
+    /// descriptor of its own, so closing it can't race the `FileHandle`'s.
+    static func channel(reading handle: FileHandle) -> DispatchIO {
+        let fd = dup(handle.fileDescriptor)
+        try? handle.close()
+        let channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
+        channel.setLimit(lowWater: 1)
+        return channel
     }
 
     /// Everything read before end of file or `stop()`.
@@ -85,23 +157,35 @@ private final class PipeReader: Sendable {
     }
 }
 
-/// Writes `data` to a pipe and closes it, without tying up a thread; `stop()` abandons the write.
+/// Writes to a pipe in order without blocking the caller.
 private final class PipeWriter: Sendable {
     private let channel: DispatchIO
+    private let failed = Mutex(false)
 
-    init(_ handle: FileHandle, data: Data) {
+    init(_ handle: FileHandle) {
         let fd = dup(handle.fileDescriptor)
         try? handle.close()
         // A child that exits without reading stdin must fail our write, not SIGPIPE us.
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
-        let channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
-        self.channel = channel
+        channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
+    }
+
+    /// True once a write has failed, for example because the reader closed the pipe.
+    var hasFailed: Bool { failed.withLock { $0 } }
+
+    func write(_ data: Data) {
         let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
-        channel.write(offset: 0, data: bytes, queue: .global()) { done, _, _ in
-            if done { channel.close() }
+        channel.write(offset: 0, data: bytes, queue: .global()) { [self] done, _, error in
+            if done, error != 0 { failed.withLock { $0 = true } }
         }
     }
 
+    /// Closes the pipe once everything written so far has gone, so the reader sees end of file.
+    func finish() {
+        channel.close()
+    }
+
+    /// Abandons anything not yet written and closes the pipe.
     func stop() {
         channel.close(flags: .stop)
     }
@@ -111,30 +195,39 @@ private final class PipeWriter: Sendable {
 private final class LineProcess: SpawnedProcess {
     let stdoutLines: AsyncStream<String>
     private let child: Child
-    private let stdin: FileHandle
-    private let writeLock = Mutex(())
+    private let input: PipeWriter
 
     init(_ command: Command) throws {
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         // stderr is discarded so a chatty child can't block on a full, unread pipe.
-        child = Child(command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice)
-        stdin = stdinPipe.fileHandleForWriting
-        let (stream, continuation) = AsyncStream.makeStream(of: String.self)
-        stdoutLines = stream
+        let child = Child(
+            command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice, stopsProcessGroup: false)
         try child.launch()
-
-        let reader = stdoutPipe.fileHandleForReading
-        DispatchQueue.global().async {
-            Self.splitLines(from: reader, into: continuation)
-        }
-        if let data = command.stdin {
-            try writeLock.withLock { _ in try stdin.write(contentsOf: data) }
-        }
+        // Nothing from here on throws, so a launched child always has an owner to stop it.
+        self.child = child
+        stdoutLines = Self.lines(from: stdoutPipe.fileHandleForReading)
+        input = PipeWriter(stdinPipe.fileHandleForWriting)
+        if let data = command.stdin { input.write(data) }
     }
 
+    /// A safety net: callers terminate their children, but one dropped by mistake doesn't outlive Waxwane.
+    deinit {
+        input.stop()
+        let child = child
+        child.stop()
+        // Keeps the child's `Process` until it has exited and been reaped.
+        Task { _ = await child.waitForExit() }
+    }
+
+    var processIdentifier: Int32 { child.processIdentifier }
+
+    /// Queues `line` for the child's stdin; throws if the child has exited or an earlier write failed.
     func writeLine(_ line: String) throws {
-        try writeLock.withLock { _ in try stdin.write(contentsOf: Data((line + "\n").utf8)) }
+        guard !child.hasExited, !input.hasFailed else {
+            throw WaxwaneError.commandFailed(command: child.name, message: "The process is no longer reading input.")
+        }
+        input.write(Data((line + "\n").utf8))
     }
 
     func terminate() {
@@ -145,25 +238,23 @@ private final class LineProcess: SpawnedProcess {
         await child.waitForExit()
     }
 
-    /// Reads with `read(2)`, which returns whatever has arrived. `FileHandle.read(upToCount:)` waits for
-    /// the full count or end of file, which would hold back a waiting child's lines until it exits.
-    private static func splitLines(from handle: FileHandle, into continuation: AsyncStream<String>.Continuation) {
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let count = read(handle.fileDescriptor, &chunk, chunk.count)
-            if count < 0, errno == EINTR { continue }
-            guard count > 0 else { break }
-            buffer.append(contentsOf: chunk[..<count])
-            while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                continuation.yield(String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self))
-                buffer.removeSubrange(buffer.startIndex...newline)
+    /// Reads as data arrives, without holding a thread, and yields each complete line.
+    private static func lines(from handle: FileHandle) -> AsyncStream<String> {
+        let (stream, continuation) = AsyncStream.makeStream(of: String.self)
+        let channel = PipeReader.channel(reading: handle)
+        let splitter = Mutex(LineSplitter())
+        let queue = DispatchQueue(label: "app.pxfoundry.waxwane.spawned-output")
+        channel.read(offset: 0, length: Int.max, queue: queue) { done, chunk, _ in
+            if let chunk, !chunk.isEmpty {
+                splitter.withLock { $0.append(chunk) }.forEach { continuation.yield($0) }
+            }
+            if done {
+                if let last = splitter.withLock({ $0.finish() }) { continuation.yield(last) }
+                continuation.finish()
+                channel.close()
             }
         }
-        if !buffer.isEmpty {
-            continuation.yield(String(decoding: buffer, as: UTF8.self))
-        }
-        continuation.finish()
+        return stream
     }
 }
 
@@ -172,43 +263,70 @@ private final class LineProcess: SpawnedProcess {
 /// `Process` isn't `Sendable`; after launch this only calls its thread-safe
 /// members (`terminate`, `isRunning`, `processIdentifier`).
 private final class Child: @unchecked Sendable {
+    /// How long a child has to exit after SIGTERM before it gets SIGKILL.
+    private static let killGrace: TimeInterval = 2
+
     private let process = Process()
     private let command: Command
+    private let stopsProcessGroup: Bool
     private let exit = Promise<Int32>()
+    /// The child's process group, once launched, when `stop()` signals the whole group.
+    private let group = Mutex<pid_t?>(nil)
 
     /// `stdin`, `stdout` and `stderr` are each a `Pipe` or a `FileHandle`.
-    init(_ command: Command, stdin: Any, stdout: Any, stderr: Any) {
+    ///
+    /// - Parameter stopsProcessGroup: Whether `stop()` signals the child's whole process group,
+    ///   grandchildren included, rather than the child alone.
+    init(_ command: Command, stdin: Any, stdout: Any, stderr: Any, stopsProcessGroup: Bool) {
         self.command = command
+        self.stopsProcessGroup = stopsProcessGroup
         process.executableURL = command.executable
         process.arguments = command.arguments
         process.environment = command.environment
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
-        if let pipe = stdin as? Pipe {
-            // A child that exits without reading stdin must fail our write, not SIGPIPE us.
-            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        }
         let exit = exit
         process.terminationHandler = { exit.resolve($0.terminationStatus) }
     }
+
+    var name: String { command.executable.path(percentEncoded: false) }
+
+    var processIdentifier: Int32 { process.processIdentifier }
+
+    var hasExited: Bool { exit.isResolved }
 
     func launch() throws {
         do {
             try process.run()
         } catch {
-            throw WaxwaneError.commandFailed(
-                command: command.executable.path(percentEncoded: false),
-                message: error.localizedDescription)
+            throw WaxwaneError.commandFailed(command: name, message: error.localizedDescription)
+        }
+        guard stopsProcessGroup else { return }
+        // `Process` makes the child a group leader. A child that has already exited and been reaped
+        // can't be asked, but its group, if any members remain, still has its pid as its id.
+        let pid = process.processIdentifier
+        let observed = getpgid(pid)
+        if observed == pid || (observed == -1 && errno == ESRCH), pid != getpgrp() {
+            group.withLock { $0 = pid }
         }
     }
 
-    /// Sends SIGTERM, then SIGKILL if the child is still running after a grace period.
+    /// Sends SIGTERM, then SIGKILL to anything still running after a grace period.
     func stop() {
+        if let group = group.withLock({ $0 }) {
+            // The group outlives its leader while grandchildren remain, so it's signalled even if the
+            // child itself has exited.
+            killpg(group, SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
+                killpg(group, SIGKILL)
+            }
+            return
+        }
         guard process.isRunning else { return }
         process.terminate()
         let pid = process.processIdentifier
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) { [self] in
             if process.isRunning { kill(pid, SIGKILL) }
         }
     }
@@ -226,6 +344,8 @@ private final class Promise<Value: Sendable>: Sendable {
     }
 
     private let state = Mutex(State())
+
+    var isResolved: Bool { state.withLock { $0.value != nil } }
 
     /// Delivers `value` to every waiter. Only the first call has any effect.
     func resolve(_ value: Value) {

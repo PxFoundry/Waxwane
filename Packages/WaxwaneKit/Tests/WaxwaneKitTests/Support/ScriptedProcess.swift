@@ -8,6 +8,7 @@ import Synchronization
 /// Notifications (lines without an `id`) are recorded but not passed to `respond`.
 final class ScriptedProcess: SpawnedProcess {
     let stdoutLines: AsyncStream<String>
+    let processIdentifier: Int32 = 0
     private let output: AsyncStream<String>.Continuation
     private let exited: AsyncStream<Never>
     private let exit: AsyncStream<Never>.Continuation

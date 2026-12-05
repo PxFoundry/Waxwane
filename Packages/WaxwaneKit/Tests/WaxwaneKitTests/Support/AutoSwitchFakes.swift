@@ -13,6 +13,7 @@ final class FakeAutoProcess: SpawnedProcess {
     static let terminatedStatus: Int32 = 143
 
     let stdoutLines: AsyncStream<String>
+    let processIdentifier: Int32
     private let output: AsyncStream<String>.Continuation
     private let exited = Occurrences()
     private let exitsOnTerminate: Bool
@@ -23,8 +24,9 @@ final class FakeAutoProcess: SpawnedProcess {
         var terminated = false
     }
 
-    init(lines: [String] = [], exitCode: Int32? = nil, exitsOnTerminate: Bool = true) {
+    init(lines: [String] = [], exitCode: Int32? = nil, exitsOnTerminate: Bool = true, processIdentifier: Int32 = 4242) {
         (stdoutLines, output) = AsyncStream.makeStream(of: String.self)
+        self.processIdentifier = processIdentifier
         self.exitsOnTerminate = exitsOnTerminate
         for line in lines { output.yield(line) }
         if let exitCode { exit(exitCode) }

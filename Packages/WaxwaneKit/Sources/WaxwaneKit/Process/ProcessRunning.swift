@@ -42,16 +42,38 @@ public struct ProcessResult: Sendable, Equatable {
 }
 
 public protocol ProcessRunning: Sendable {
-    /// Runs the command to completion. Throws `WaxwaneError.timeout` after terminating
-    /// the child if it outlives `command.timeout`.
+    /// Runs the command to completion. Throws `WaxwaneError.timeout` after terminating the child, and
+    /// any processes it started, if it outlives `command.timeout`; cancelling the task terminates them too.
     func run(_ command: Command) async throws -> ProcessResult
+
+    /// Like `run(_:)`, and also hands each line of stdout and stderr to `onOutputLine`, without its
+    /// line ending, as it arrives. Calls never overlap.
+    func run(_ command: Command, onOutputLine: @escaping @Sendable (String) -> Void) async throws -> ProcessResult
+}
+
+extension ProcessRunning {
+    /// Delivers the output's lines once the command has finished, for runners that can't stream them.
+    public func run(
+        _ command: Command, onOutputLine: @escaping @Sendable (String) -> Void
+    ) async throws -> ProcessResult {
+        let result = try await run(command)
+        var splitter = LineSplitter()
+        for data in [result.stdout, result.stderr] {
+            splitter.append(data).forEach(onOutputLine)
+            splitter.finish().map(onOutputLine)
+        }
+        return result
+    }
 }
 
 /// A long-lived child process that is talked to line by line.
 public protocol SpawnedProcess: Sendable {
-    /// Lines from the child's stdout, without trailing newlines. Finishes at end of output.
+    /// The child's process ID.
+    var processIdentifier: Int32 { get }
+    /// Lines from the child's stdout, without trailing `\n` or `\r\n`. Finishes at end of output.
     var stdoutLines: AsyncStream<String> { get }
-    /// Writes `line` followed by a newline to the child's stdin.
+    /// Sends `line` followed by a newline to the child's stdin, without waiting for the child to read it.
+    /// Throws a `WaxwaneError` once the child has exited or stopped reading.
     func writeLine(_ line: String) throws
     func terminate()
     func waitForExit() async -> Int32
