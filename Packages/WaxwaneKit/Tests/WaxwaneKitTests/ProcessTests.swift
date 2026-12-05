@@ -1,0 +1,202 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import WaxwaneKit
+
+@Suite struct ProcessTests {
+    // MARK: ProcessRunner
+
+    @Test func runnerCapturesOutput() async throws {
+        let result = try await ProcessRunner().run(
+            Command(executable: URL(filePath: "/bin/echo"), arguments: ["hi"]))
+        #expect(result.stdoutText == "hi\n")
+        #expect(result.exitCode == 0)
+    }
+
+    @Test func runnerPassesStdin() async throws {
+        let result = try await ProcessRunner().run(
+            Command(executable: URL(filePath: "/bin/cat"), stdin: Data("y\n".utf8)))
+        #expect(result.stdoutText == "y\n")
+        #expect(result.exitCode == 0)
+    }
+
+    @Test func runnerCapturesStderrAndExitCode() async throws {
+        let result = try await ProcessRunner().run(
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo out; echo err >&2; exit 3"]))
+        #expect(result.stdoutText == "out\n")
+        #expect(String(decoding: result.stderr, as: UTF8.self) == "err\n")
+        #expect(result.exitCode == 3)
+    }
+
+    @Test func runnerHandlesLargeOutputWithoutDeadlock() async throws {
+        let payload = Data(repeating: UInt8(ascii: "x"), count: 1_000_000)
+        let result = try await ProcessRunner().run(
+            Command(executable: URL(filePath: "/bin/cat"), stdin: payload, timeout: .seconds(10)))
+        #expect(result.stdout == payload)
+        #expect(result.exitCode == 0)
+    }
+
+    @Test func runnerTimesOut() async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        await #expect(throws: WaxwaneError.timeout) {
+            try await ProcessRunner().run(
+                Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"], timeout: .milliseconds(200)))
+        }
+        #expect(clock.now - start < .seconds(2))
+    }
+
+    @Test func runnerPassesEnvironment() async throws {
+        let result = try await ProcessRunner().run(
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo $WAXWANE_TEST"],
+                    environment: ["WAXWANE_TEST": "value"]))
+        #expect(result.stdoutText == "value\n")
+    }
+
+    @Test func spawnStreamsLines() async throws {
+        let process = try ProcessRunner().spawn(
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo a; echo b"]))
+        var lines: [String] = []
+        for await line in process.stdoutLines { lines.append(line) }
+        #expect(lines == ["a", "b"])
+        #expect(await process.waitForExit() == 0)
+    }
+
+    @Test func spawnAcceptsWrittenLines() async throws {
+        let process = try ProcessRunner().spawn(
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "read x; echo got:$x"]))
+        try process.writeLine("ping")
+        var lines: [String] = []
+        for await line in process.stdoutLines { lines.append(line) }
+        #expect(lines == ["got:ping"])
+        #expect(await process.waitForExit() == 0)
+    }
+
+    @Test func spawnTerminateStopsChild() async throws {
+        let process = try ProcessRunner().spawn(
+            Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"]))
+        let clock = ContinuousClock()
+        let start = clock.now
+        process.terminate()
+        _ = await process.waitForExit()
+        #expect(clock.now - start < .seconds(2))
+    }
+
+    // MARK: ExecutableLocator
+
+    let home = URL(filePath: "/Users/test")
+
+    func locator(
+        overrides: [String: String] = [:],
+        executables: Set<String>,
+        runner: FakeRunner = FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) }
+    ) -> ExecutableLocator {
+        let box = Mutex(executables)
+        return ExecutableLocator(
+            home: home, overrides: { overrides },
+            fileIsExecutable: { path in box.withLock { $0.contains(path) } },
+            runner: runner)
+    }
+
+    @Test func locatorPrefersOverride() async {
+        let locator = locator(
+            overrides: ["cswap": "/custom/bin/cswap"],
+            executables: ["/custom/bin/cswap", "/Users/test/.local/bin/cswap"])
+        #expect(await locator.locate(.cswap) == URL(filePath: "/custom/bin/cswap"))
+    }
+
+    @Test func locatorSearchesDirsInOrder() async {
+        let locator = locator(executables: ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"])
+        #expect(await locator.locate(.codex) == URL(filePath: "/opt/homebrew/bin/codex"))
+    }
+
+    @Test func locatorPrefersLocalBin() async {
+        let locator = locator(executables: ["/Users/test/.local/bin/uv", "/opt/homebrew/bin/uv"])
+        #expect(await locator.locate(.uv) == URL(filePath: "/Users/test/.local/bin/uv"))
+    }
+
+    @Test func locatorFallsBackToLoginShell() async throws {
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("/custom/cswap\n".utf8), stderr: Data()) }
+        let locator = locator(executables: ["/custom/cswap"], runner: runner)
+        #expect(await locator.locate(.cswap) == URL(filePath: "/custom/cswap"))
+        let command = try #require(runner.commands.first)
+        #expect(command.executable == URL(filePath: "/bin/zsh"))
+        #expect(command.arguments == ["-lc", "command -v cswap"])
+    }
+
+    @Test func locatorIgnoresNonExecutableShellResult() async {
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap: aliased to foo\n".utf8), stderr: Data()) }
+        let locator = locator(executables: [], runner: runner)
+        #expect(await locator.locate(.cswap) == nil)
+    }
+
+    @Test func locatorReturnsNilWhenAbsent() async {
+        let locator = locator(executables: [])
+        #expect(await locator.locate(.codex) == nil)
+    }
+
+    @Test func locatorCachesSuccessfulLookups() async {
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("/custom/cswap\n".utf8), stderr: Data()) }
+        let locator = locator(executables: ["/custom/cswap"], runner: runner)
+        _ = await locator.locate(.cswap)
+        _ = await locator.locate(.cswap)
+        #expect(runner.commands.count == 1)
+        await locator.invalidate()
+        _ = await locator.locate(.cswap)
+        #expect(runner.commands.count == 2)
+    }
+
+    @Test func locatorDoesNotCacheMisses() async {
+        let installed = Mutex<Set<String>>([])
+        let locator = ExecutableLocator(
+            home: home, overrides: { [:] },
+            fileIsExecutable: { path in installed.withLock { $0.contains(path) } },
+            runner: FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) })
+        #expect(await locator.locate(.uv) == nil)
+        installed.withLock { _ = $0.insert("/usr/local/bin/uv") }
+        #expect(await locator.locate(.uv) == URL(filePath: "/usr/local/bin/uv"))
+    }
+
+    @Test func locatorReResolvesWhenCachedExecutableDisappears() async {
+        let installed = Mutex<Set<String>>(["/opt/homebrew/bin/codex", "/usr/local/bin/codex"])
+        let locator = ExecutableLocator(
+            home: home, overrides: { [:] },
+            fileIsExecutable: { path in installed.withLock { $0.contains(path) } },
+            runner: FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) })
+        #expect(await locator.locate(.codex) == URL(filePath: "/opt/homebrew/bin/codex"))
+        installed.withLock { _ = $0.remove("/opt/homebrew/bin/codex") }
+        #expect(await locator.locate(.codex) == URL(filePath: "/usr/local/bin/codex"))
+    }
+
+    @Test func childPathOrder() {
+        let locator = locator(executables: [])
+        #expect(locator.childEnvironment["PATH"]
+            == "/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        #expect(locator.childEnvironment["HOME"] == "/Users/test")
+    }
+
+    @Test func childEnvironmentHandlesDirectoryHomeURL() {
+        let locator = ExecutableLocator(
+            home: URL(filePath: "/Users/test/", directoryHint: .isDirectory), overrides: { [:] },
+            fileIsExecutable: { _ in false },
+            runner: FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) })
+        #expect(locator.childEnvironment["PATH"]?.hasPrefix("/Users/test/.local/bin:") == true)
+        #expect(locator.childEnvironment["HOME"] == "/Users/test")
+    }
+}
+
+final class FakeRunner: ProcessRunning {
+    private let handler: @Sendable (Command) -> ProcessResult
+    private let recorded = Mutex<[Command]>([])
+
+    init(_ handler: @escaping @Sendable (Command) -> ProcessResult) {
+        self.handler = handler
+    }
+
+    var commands: [Command] { recorded.withLock { $0 } }
+
+    func run(_ command: Command) async throws -> ProcessResult {
+        recorded.withLock { $0.append(command) }
+        return handler(command)
+    }
+}
