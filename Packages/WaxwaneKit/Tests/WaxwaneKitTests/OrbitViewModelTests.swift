@@ -165,6 +165,30 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(actionEvents(h).filter { $0 == "refresh(full)" }.count == 10)
     }
 
+    /// Saving the alias it already has, or clearing an alias that isn't set, runs nothing.
+    @Test func unchangedAliasIsNotSaved() async {
+        let h = await makeHarness()
+        await h.model.setAlias(work, " Work ")
+        #expect(actionEvents(h).isEmpty)
+        #expect(h.model.actionError == nil)
+
+        var noAlias = PreviewFixtures.snapshot(now: ManualClock().now()).accounts
+        noAlias[1].alias = nil
+        noAlias[1].displayName = "work"
+        let bare = await makeHarness(accounts: noAlias)
+        await bare.model.setAlias(work, "  ")
+        #expect(actionEvents(bare).isEmpty)
+        await bare.model.setAlias(work, "Work")
+        #expect(actionEvents(bare).filter { $0 != "refresh(full)" } == ["setAlias(2, Work)"])
+    }
+
+    /// Dates and times follow later changes to the user's locale, time zone and 12/24-hour setting.
+    @Test func formatterFollowsSystemSettings() async {
+        let h = await makeHarness()
+        #expect(h.model.formatter.locale == Locale.autoupdatingCurrent)
+        #expect(h.model.formatter.calendar == Calendar.autoupdatingCurrent)
+    }
+
     @Test func actionErrorIsShown() async {
         let h = await makeHarness(failure: .commandFailed(command: "cswap switch 2 --json", message: "No such account"))
         await h.model.switchTo(work)

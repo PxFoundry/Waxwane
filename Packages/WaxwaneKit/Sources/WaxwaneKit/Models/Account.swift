@@ -53,6 +53,8 @@ public struct Account: Identifiable, Sendable, Codable, Hashable {
     public var id: AccountID
     public var agent: Agent
     public var displayName: String
+    /// The claude-swap alias, when one is set; `displayName` falls back to the email name without it.
+    public var alias: String?
     public var email: String?
     public var claudeNumber: Int?
 
@@ -71,6 +73,7 @@ public struct Account: Identifiable, Sendable, Codable, Hashable {
         id: AccountID,
         agent: Agent,
         displayName: String,
+        alias: String? = nil,
         email: String? = nil,
         claudeNumber: Int? = nil,
         isActive: Bool = false,
@@ -86,6 +89,7 @@ public struct Account: Identifiable, Sendable, Codable, Hashable {
         self.id = id
         self.agent = agent
         self.displayName = displayName
+        self.alias = alias
         self.email = email
         self.claudeNumber = claudeNumber
         self.isActive = isActive

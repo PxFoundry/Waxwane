@@ -108,7 +108,8 @@ struct HeroCard: View {
         Menu {
             Button("Rename Alias…") {
                 isConfirmingRemove = false
-                aliasDraft = hero.name
+                // The alias itself, not the email name shown when there's none.
+                aliasDraft = hero.alias ?? ""
             }
             Button(hero.isDisabled ? "Enable for Auto-Switch" : "Disable for Auto-Switch") {
                 Task { await model.toggleDisabled(hero.id) }

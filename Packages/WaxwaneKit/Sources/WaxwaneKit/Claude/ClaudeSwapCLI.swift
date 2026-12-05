@@ -68,6 +68,7 @@ public struct ClaudeSwapCLI: UsageProvider {
             id: .claude(number: dto.number, email: dto.email),
             agent: .claudeCode,
             displayName: name,
+            alias: dto.alias,
             email: dto.email,
             claudeNumber: dto.number,
             isActive: dto.active,

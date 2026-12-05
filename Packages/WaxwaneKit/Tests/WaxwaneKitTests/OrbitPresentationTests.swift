@@ -394,6 +394,14 @@ import Testing
         #expect(footer(2 * 3600, cached: true).isStale)
     }
 
+    @Test func heroCarriesTheAlias() {
+        var a = claude(1, name: "personal", active: true)
+        #expect(hero(a).alias == nil)
+        a.alias = "Personal"
+        a.displayName = "Personal"
+        #expect(hero(a).alias == "Personal")
+    }
+
     @Test func sessionLogNoteShowsItsAge() {
         var a = codex(.codexMain, name: "Main")
         a.status = .sessionLog

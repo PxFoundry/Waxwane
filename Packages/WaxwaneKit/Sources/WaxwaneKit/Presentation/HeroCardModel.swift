@@ -8,6 +8,8 @@ public struct HeroCardModel: Equatable, Sendable {
     public var agentTitle: String
     public var glyph: String
     public var name: String
+    /// The claude-swap alias, which renaming starts from; nil when none is set.
+    public var alias: String?
     public var isActive: Bool
     public var isDisabled: Bool
     /// "Active" for the active account, shown after the name.
@@ -88,6 +90,7 @@ public struct HeroCardModel: Equatable, Sendable {
             agentTitle: a.agent.displayName,
             glyph: a.agent.glyph,
             name: a.displayName,
+            alias: a.alias,
             isActive: a.isActive,
             isDisabled: a.isDisabled,
             activeTag: a.isActive ? "Active" : nil,

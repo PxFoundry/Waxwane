@@ -38,6 +38,16 @@ import Testing
         #expect(command.environment == FakeLocator().childEnvironment)
     }
 
+    /// The alias is kept apart from the display name, so renaming starts from the alias, not the
+    /// email name shown in its absence.
+    @Test func keepsTheAliasApartFromTheDisplayName() async throws {
+        let (cli, _) = try cli("cswap-list")
+        let accounts = try await cli.accounts(detail: .full)
+        #expect(accounts.first?.alias == "Personal")
+        #expect(accounts.last?.alias == nil)
+        #expect(accounts.last?.displayName == "work")
+    }
+
     @Test func usesLastGoodWhenUsageNull() async throws {
         let (cli, _) = try cli("cswap-list")
         let accounts = try await cli.accounts(detail: .background)

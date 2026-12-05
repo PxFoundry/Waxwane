@@ -16,7 +16,8 @@ public final class OrbitViewModel {
     private let claudeSwapState: @MainActor () -> ClaudeSwapInstallState?
     private let updateAvailable: @MainActor () -> String?
     private let now: () -> Date
-    private let formatter = UsageFormatter(calendar: .current, locale: .current)
+    /// Autoupdating, so dates follow later changes to the locale, time zone and 12/24-hour setting.
+    let formatter = UsageFormatter(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
 
     public init(
         coordinator: UsageCoordinator,
@@ -104,11 +105,17 @@ public final class OrbitViewModel {
         await perform { try await $0.rotate(s) }
     }
 
-    /// Sets or, for a blank alias, clears the alias. Aliases starting with "-" are refused, since
-    /// cswap would read them as a flag.
+    /// Sets or, for a blank alias, clears the alias; an unchanged alias isn't saved. Aliases starting
+    /// with "-" are refused, since cswap would read them as a flag.
     public func setAlias(_ id: AccountID, _ alias: String?) async {
         let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
         let alias = trimmed?.isEmpty == false ? trimmed : nil
+        if actions != nil, let account = accounts.first(where: { $0.id == id && $0.agent == .claudeCode }),
+            account.alias == alias
+        {
+            actionError = nil
+            return
+        }
         let refusal = alias?.hasPrefix("-") == true ? "Aliases can't start with “-”" : nil
         await perform(on: id, refusal: refusal) { try await $0.setAlias(number: $1, alias: alias) }
     }
