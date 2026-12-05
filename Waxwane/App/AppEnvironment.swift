@@ -20,6 +20,7 @@ import WaxwaneKit
     private let firstLaunchSettings: WaxwaneSettings?
     private let settingsStore: SettingsStore
     private let codexStore: CodexHomeStore
+    private let autoSwitchPIDFile: AutoSwitchPIDFile
     private var terminationObserver: (any NSObjectProtocol)?
     private var sigtermSource: (any DispatchSourceSignal)?
 
@@ -79,10 +80,12 @@ import WaxwaneKit
         // The notifier needs the settings view model, which needs the auto-switch host, which needs the
         // notifier; the reference closes the loop once the view model exists.
         let settingsReference = SettingsReference()
+        let autoSwitchPIDFile = AutoSwitchPIDFile(url: root.appending(path: "cswap-auto.pid"))
         let autoSwitch = AutoSwitchHost(
             spawner: runner,
             locator: locator,
             notifier: UserNotifier { settingsReference.model?.settings.notificationsEnabled ?? false },
+            pidFile: autoSwitchPIDFile,
             onSwitch: { Task { await coordinator.refresh(detail: .full) } })
 
         let claudeSwapStatus = ClaudeSwapStatusViewModel(
@@ -103,6 +106,7 @@ import WaxwaneKit
         self.overrides = overrides
         self.settingsStore = settingsStore
         self.codexStore = codexStore
+        self.autoSwitchPIDFile = autoSwitchPIDFile
         self.coordinator = coordinator
         self.autoSwitch = autoSwitch
         self.claudeSwapStatus = claudeSwapStatus
@@ -124,7 +128,8 @@ import WaxwaneKit
 
     // MARK: Startup
 
-    /// Shows the cache, starts polling, then checks claude-swap's own menu bar.
+    /// Shows the cache, starts polling, stops any `cswap auto` an earlier Waxwane left running, then
+    /// checks claude-swap's own menu bar.
     ///
     /// `ClaudeSwapStatusViewModel` blocks auto-switch when it's built, before any UI exists, and only the
     /// check unblocks it, so a second engine never starts. Enabling auto-switch before the check is
@@ -147,6 +152,8 @@ import WaxwaneKit
         }
         await coordinator.loadCached()
         coordinator.start(interval: settings.settings.refreshInterval)
+        // A `cswap auto` left running by a Waxwane that was killed or crashed would be a second engine.
+        await OrphanedEngineReaper(pidFile: autoSwitchPIDFile).reap()
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
         await claudeSwapStatus.refresh(force: false)
         checkForUpdatesDaily()
