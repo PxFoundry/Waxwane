@@ -190,4 +190,38 @@ import Testing
         #expect(account.displayName == "new")
         #expect(await store.homes().last?.displayName == nil)
     }
+
+    // MARK: Follow-up A8
+
+    /// A connection to the new home that can't be opened fails the enrolment and removes the home.
+    @Test func connectorFailureCleansUp() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
+        let enroller = CodexEnroller(
+            store: store, runner: runner, locator: FakeLocator(),
+            connector: { _ in throw WaxwaneError.commandFailed(command: "codex app-server", message: "spawn failed") })
+        await #expect(throws: WaxwaneError.commandFailed(command: "codex app-server", message: "spawn failed")) {
+            try await enroller.enroll(displayName: nil, knownEmails: [])
+        }
+        #expect(pendingDirectories(root).isEmpty)
+        #expect(await store.homes().count == 1)
+    }
+
+    /// If the list can't be saved, the account isn't added and its home is removed.
+    @Test func commitFailureCleansUp() async throws {
+        let root = try makeRoot()
+        let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
+        // A non-empty directory where the list goes makes the save fail, whoever runs the test.
+        try FileManager.default.createDirectory(
+            at: root.appending(path: "codex-accounts.json/blocker"), withIntermediateDirectories: true)
+
+        await #expect(throws: (any Error).self) {
+            try await enroller.enroll(displayName: nil, knownEmails: [])
+        }
+        #expect(pendingDirectories(root).isEmpty)
+        #expect(await store.homes().count == 1)
+        #expect(rpc.closeCount == 1)
+    }
 }

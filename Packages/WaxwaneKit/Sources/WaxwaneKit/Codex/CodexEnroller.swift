@@ -47,7 +47,7 @@ public actor CodexEnroller {
     private func signIn(
         _ home: CodexHome, codex: URL, displayName: String?, knownEmails: Set<String>
     ) async throws -> Account {
-        guard let directory = await store.directory(for: home) else { throw WaxwaneError.loginCancelled }
+        let directory = await store.directory(ofExtra: home)
         var environment = locator.childEnvironment
         environment["CODEX_HOME"] = directory.path(percentEncoded: false)
         let login = try await runner.run(
