@@ -1,0 +1,255 @@
+import AppKit
+import Foundation
+import Observation
+import Synchronization
+import WaxwaneKit
+
+/// Builds Waxwane's object graph and runs its startup and shutdown.
+@MainActor final class AppEnvironment {
+    let coordinator: UsageCoordinator
+    let autoSwitch: AutoSwitchHost
+    let orbit: OrbitViewModel
+    let settings: SettingsViewModel
+    let addAccount: AddAccountViewModel
+    let claudeSwapStatus: ClaudeSwapStatusViewModel
+
+    private let clock = MinuteClock()
+    private let locator: ExecutableLocator
+    private let overrides: ExecutableOverrides
+    /// Set when this launch is the first; saved by `start()`.
+    private let firstLaunchSettings: WaxwaneSettings?
+    private let settingsStore: SettingsStore
+    private var terminationObserver: (any NSObjectProtocol)?
+    private var sigtermSource: (any DispatchSourceSignal)?
+
+    init() {
+        let fileManager = FileManager.default
+        let home = fileManager.homeDirectoryForCurrentUser
+        let root = URL.applicationSupportDirectory.appending(path: "Waxwane", directoryHint: .isDirectory)
+        try? fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Process layer. The locator reads overrides off the main actor, so it gets a thread-safe copy
+        // of the settings view model's overrides, kept current by `followExecutableOverrides()`.
+        let runner = ProcessRunner()
+        let overrides = ExecutableOverrides()
+        let locator = ExecutableLocator(
+            home: home,
+            overrides: { overrides.value },
+            fileIsExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            runner: runner)
+
+        // Settings. A first launch carries over claude-swap's menu bar choices and applies Start at login.
+        let settingsStore = SettingsStore(url: root.appending(path: "settings.json"))
+        let loginItem = LoginItem()
+        var initial = settingsStore.loadSynchronously()
+        if !initial.hasCompletedFirstLaunch {
+            LegacyCarryOver.apply(
+                fileAt: home.appending(path: ".claude-swap-backup/menubar_settings.json"), to: &initial)
+            do {
+                try loginItem.setEnabled(initial.startAtLogin)
+            } catch {
+                initial.startAtLogin = false
+            }
+            initial.hasCompletedFirstLaunch = true
+            firstLaunchSettings = initial
+        } else {
+            firstLaunchSettings = nil
+        }
+        overrides.value = initial.executableOverrides
+
+        // Claude and Codex.
+        let claude = ClaudeSwapCLI(runner: runner, locator: locator)
+        let codexStore = CodexHomeStore(root: root)
+        let connector: CodexConnector = { codexHome in
+            guard let codex = await locator.locate(.codex) else { throw WaxwaneError.executableNotFound("codex") }
+            return try await CodexAppServerClient.connect(
+                spawner: runner, codex: codex, codexHome: codexHome,
+                environment: locator.childEnvironment, clientVersion: WaxwaneKit.version)
+        }
+        let codex = CodexProvider(
+            store: codexStore,
+            connector: connector,
+            rollout: CodexRolloutReader(sessionsDirectory: home.appending(path: ".codex/sessions")))
+        let enroller = CodexEnroller(store: codexStore, runner: runner, locator: locator, connector: connector)
+
+        let coordinator = UsageCoordinator(
+            providers: [claude, codex], cache: SnapshotCache(url: root.appending(path: "snapshot.json")))
+
+        // The notifier needs the settings view model, which needs the auto-switch host, which needs the
+        // notifier; the reference closes the loop once the view model exists.
+        let settingsReference = SettingsReference()
+        let autoSwitch = AutoSwitchHost(
+            spawner: runner,
+            locator: locator,
+            notifier: UserNotifier { settingsReference.model?.settings.notificationsEnabled ?? false },
+            onSwitch: { Task { await coordinator.refresh(detail: .full) } })
+
+        let claudeSwapStatus = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(runner: runner, locator: locator, http: URLSession.shared),
+            settingsStore: settingsStore,
+            autoSwitch: autoSwitch)
+        let settings = SettingsViewModel(
+            store: settingsStore,
+            initial: initial,
+            actions: claude,
+            autoSwitch: autoSwitch,
+            coordinator: coordinator,
+            codexStore: codexStore,
+            loginItem: loginItem)
+        settingsReference.model = settings
+
+        self.locator = locator
+        self.overrides = overrides
+        self.settingsStore = settingsStore
+        self.coordinator = coordinator
+        self.autoSwitch = autoSwitch
+        self.claudeSwapStatus = claudeSwapStatus
+        self.settings = settings
+        self.orbit = OrbitViewModel(
+            coordinator: coordinator,
+            actions: claude,
+            autoSwitch: autoSwitch,
+            settings: { settings.settings },
+            updateSettings: { new in Task { await settings.update(new) } },
+            claudeSwapState: { claudeSwapStatus.installState },
+            updateAvailable: { claudeSwapStatus.updateAvailable })
+        self.addAccount = AddAccountViewModel(actions: claude, enroller: enroller, coordinator: coordinator)
+
+        stopAutoSwitchOnTermination()
+        Task { await start() }
+        followExecutableOverrides()
+    }
+
+    // MARK: Startup
+
+    /// Shows the cache, then checks claude-swap (which blocks auto-switch while its own menu bar runs)
+    /// before auto-switch is enabled, so a second engine never starts.
+    ///
+    /// Polling starts alongside that check rather than after it: `cswap menubar --service-status` can
+    /// take 15 seconds, and live numbers don't depend on it.
+    private func start() async {
+        if let firstLaunchSettings {
+            // Field-level, so the update-check fields claude-swap's status writes are kept.
+            _ = try? await settingsStore.update { stored in
+                stored.autoSwitchEnabled = firstLaunchSettings.autoSwitchEnabled
+                stored.refreshInterval = firstLaunchSettings.refreshInterval
+                stored.menuBarNumbers = firstLaunchSettings.menuBarNumbers
+                stored.startAtLogin = firstLaunchSettings.startAtLogin
+                stored.hasCompletedFirstLaunch = true
+            }
+        }
+        await coordinator.loadCached()
+        coordinator.start(interval: settings.settings.refreshInterval)
+        await claudeSwapStatus.refresh(force: false)
+        autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
+    }
+
+    // MARK: Menu bar
+
+    /// The menu bar label. It sits outside the panel's TimelineView, so the minute tick makes it
+    /// redraw for time-derived changes, such as a reading going stale or a reset passing.
+    var menuBar: MenuBarPresentation {
+        _ = clock.minute
+        return orbit.menuBar
+    }
+
+    // MARK: Panel
+
+    /// A detailed read, including Codex reset credits, each time the panel opens.
+    func panelOpened() {
+        Task { await coordinator.refresh(detail: .full) }
+    }
+
+    /// The legacy handover prompt shows while claude-swap's own menu bar is installed, until dismissed.
+    var showsLegacyHandover: Bool {
+        guard case .installed? = claudeSwapStatus.legacy else { return false }
+        return !settings.settings.legacyHandoverDismissed
+    }
+
+    /// The prompt's "Turn off" click is the user's confirmation. Turning it off refreshes claude-swap's
+    /// status, which unblocks auto-switch; an enabled host then starts.
+    func turnOffLegacyMenuBar() async {
+        await claudeSwapStatus.turnOffLegacyMenuBar()
+        autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
+    }
+
+    func dismissLegacyHandover() async {
+        var new = settings.settings
+        new.legacyHandoverDismissed = true
+        await settings.update(new)
+    }
+
+    // MARK: Executable overrides
+
+    /// Mirrors override changes for the locator, then finds the tools again and refreshes.
+    private func followExecutableOverrides() {
+        let settings = settings
+        Task { [weak self] in
+            for await value in Observations({ settings.settings.executableOverrides }) {
+                guard let self else { return }
+                // The first value is normally the one mirrored at launch.
+                guard value != self.overrides.value else { continue }
+                self.overrides.value = value
+                await self.locator.invalidate()
+                await self.claudeSwapStatus.refresh(force: false)
+                await self.coordinator.refresh(detail: .background)
+            }
+        }
+    }
+
+    // MARK: Shutdown
+
+    /// `AutoSwitchHost` has no deinit, so stop it explicitly or its `cswap auto` child outlives Waxwane.
+    /// SIGTERM (for example `kill` or `pkill`) is turned into an ordinary quit so this still runs.
+    private func stopAutoSwitchOnTermination() {
+        let autoSwitch = autoSwitch
+        let coordinator = coordinator
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                coordinator.stop()
+                autoSwitch.setEnabled(false)
+            }
+        }
+
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+        }
+        source.resume()
+        sigtermSource = source
+    }
+}
+
+/// The executable overrides, readable from any thread.
+private final class ExecutableOverrides: Sendable {
+    private let storage = Mutex<[String: String]>([:])
+
+    var value: [String: String] {
+        get { storage.withLock { $0 } }
+        set { storage.withLock { $0 = newValue } }
+    }
+}
+
+/// Changes once a minute. A TimelineView in the menu bar label redraws it continuously, which keeps
+/// the main thread busy, so the label observes this instead.
+@MainActor @Observable private final class MinuteClock {
+    private(set) var minute = Date.now
+
+    init() {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(60))
+                guard let self else { return }
+                self.minute = .now
+            }
+        }
+    }
+}
+
+/// Lets objects built before the settings view model read it once it exists.
+@MainActor private final class SettingsReference {
+    weak var model: SettingsViewModel?
+}

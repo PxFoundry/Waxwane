@@ -25,4 +25,14 @@ import Testing
         let returned = try await makeStore().update { $0.autoSwitchEnabled = true }
         #expect(returned == { var s = WaxwaneSettings(); s.autoSwitchEnabled = true; return s }())
     }
+
+    @Test func loadSynchronouslyReadsWhatWasSaved() async throws {
+        let store = makeStore()
+        #expect(store.loadSynchronously() == WaxwaneSettings())
+        var saved = WaxwaneSettings()
+        saved.menuBarMode = .perAgent
+        saved.hasCompletedFirstLaunch = true
+        try await store.save(saved)
+        #expect(store.loadSynchronously() == saved)
+    }
 }

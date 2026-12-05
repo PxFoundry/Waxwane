@@ -8,6 +8,8 @@ struct OrbitPanel: View {
     var openAddAccount: () -> Void
     /// Handles "Restart" on the status line. Without it, Restart opens Settings too.
     var onStatusAction: ((StatusAction) -> Void)?
+    /// The offer to turn off claude-swap's own menu bar, shown under the status line while set.
+    var legacyHandover: LegacyHandoverPrompt?
 
     static let width: CGFloat = 400
     static let maxHeight: CGFloat = 640
@@ -95,6 +97,10 @@ struct OrbitPanel: View {
     @ViewBuilder private var notices: some View {
         if let status = model.statusLine {
             statusLine(status)
+                .padding(.top, 10)
+        }
+        if let legacyHandover {
+            legacyHandover
                 .padding(.top, 10)
         }
         if let error = model.actionError {

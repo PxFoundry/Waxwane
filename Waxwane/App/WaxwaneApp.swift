@@ -1,28 +1,125 @@
+import AppKit
 import SwiftUI
 import WaxwaneKit
 
 @main
 struct WaxwaneApp: App {
-    // Temporary fixture-backed wiring; Task 19 replaces it with the real composition.
-    @State private var orbit = PreviewFixtures.orbitViewModel(now: .now)
+    @State private var environment = AppEnvironment()
 
     var body: some Scene {
         MenuBarExtra {
-            OrbitPanel(model: orbit, openSettings: {}, openAddAccount: {})
+            MenuBarPanel(environment: environment)
         } label: {
-            MenuBarLabel(presentation: orbit.menuBar)
+            MenuBarLabel(presentation: environment.menuBar)
         }
         .menuBarExtraStyle(.window)
+
+        Window("Add Account", id: AddAccountWindow.id) {
+            AddAccountWindow(model: environment.addAccount)
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+
+        Settings {
+            SettingsView(model: environment.settings, claudeSwap: environment.claudeSwapStatus)
+        }
 
         #if DEBUG
         // Launch with `-WaxwaneOrbitPreview YES` to see the panel in an ordinary window.
         Window("Orbit Preview", id: "orbit-preview") {
-            OrbitPanel(model: orbit, openSettings: {}, openAddAccount: {})
+            MenuBarPanel(environment: environment)
         }
         .windowStyle(.plain)
         .windowResizability(.contentSize)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(UserDefaults.standard.bool(forKey: "WaxwaneOrbitPreview") ? .presented : .suppressed)
         #endif
+    }
+}
+
+/// The Orbit panel, wired to the windows it opens and refreshed in full each time it opens.
+private struct MenuBarPanel: View {
+    let environment: AppEnvironment
+
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettingsWindow
+    @State private var window: NSWindow?
+
+    var body: some View {
+        OrbitPanel(
+            model: environment.orbit,
+            openSettings: openSettings,
+            openAddAccount: openAddAccount,
+            onStatusAction: handle,
+            legacyHandover: legacyHandover)
+            .background(WindowReader { window = $0 })
+            .onAppear(perform: environment.panelOpened)
+            // The panel's window is kept between openings, so becoming key marks each opening.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                guard let window, note.object as? NSWindow === window else { return }
+                environment.panelOpened()
+            }
+    }
+
+    private var legacyHandover: LegacyHandoverPrompt? {
+        guard environment.showsLegacyHandover else { return nil }
+        return LegacyHandoverPrompt(
+            isBusy: environment.claudeSwapStatus.busy,
+            turnOff: { Task { await environment.turnOffLegacyMenuBar() } },
+            notNow: { Task { await environment.dismissLegacyHandover() } })
+    }
+
+    /// Windows opened from a menu bar app come to the front only once the app is active (spec D7).
+    private func openSettings() {
+        NSApp.activate()
+        openSettingsWindow()
+    }
+
+    private func openAddAccount() {
+        NSApp.activate()
+        openWindow(id: AddAccountWindow.id)
+    }
+
+    private func handle(_ action: StatusAction) {
+        switch action {
+        case .restartAutoSwitch: environment.autoSwitch.restart()
+        case .openSettings, .setUpClaudeSwap: openSettings()
+        }
+    }
+}
+
+/// The Add Account window, which starts over each time it opens.
+private struct AddAccountWindow: View {
+    static let id = "add-account"
+
+    let model: AddAccountViewModel
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        AddAccountView(model: model, onClose: { dismissWindow(id: Self.id) })
+            .onAppear(perform: model.reset)
+    }
+}
+
+/// Reports the window its view is placed in.
+private struct WindowReader: NSViewRepresentable {
+    var onChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ReportingView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class ReportingView: NSView {
+        var onChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onChange?(window)
+        }
     }
 }

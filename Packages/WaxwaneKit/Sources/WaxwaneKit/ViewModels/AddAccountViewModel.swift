@@ -27,6 +27,16 @@ public final class AddAccountViewModel {
         self.coordinator = coordinator
     }
 
+    /// Starts over at choosing an agent with empty fields, as when the window opens again. An action in
+    /// progress is left alone, since it sets the step itself when it finishes.
+    public func reset() {
+        if case .working = step { return }
+        step = .chooseAgent
+        tokenText = ""
+        tokenEmail = ""
+        codexName = ""
+    }
+
     /// A setup token looks like `sk-ant-oat01-…`: the prefix, then more than a dozen characters.
     public var canSubmitToken: Bool {
         let token = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)

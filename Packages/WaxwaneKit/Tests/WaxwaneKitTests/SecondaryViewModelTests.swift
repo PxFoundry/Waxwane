@@ -361,6 +361,28 @@ private final class GatedHTTP: HTTPFetching {
             "That account is already in Waxwane (new@example.com). Each Codex account can only live in one place, or one of them gets signed out."))
     }
 
+    @Test func resetReturnsToChooseAgentAndClearsFields() async {
+        let h = await makeAdd()
+        h.model.tokenText = "sk-ant-oat01-abcdefghijklmnop"
+        h.model.tokenEmail = "me@example.com"
+        h.model.codexName = "Work"
+        h.model.step = .failed("Sign-in was cancelled.")
+        h.model.reset()
+        #expect(h.model.step == .chooseAgent)
+        #expect(h.model.tokenText.isEmpty)
+        #expect(h.model.tokenEmail.isEmpty)
+        #expect(h.model.codexName.isEmpty)
+    }
+
+    @Test func resetLeavesAnActionInProgressAlone() async {
+        let h = await makeAdd()
+        h.model.codexName = "Work"
+        h.model.step = .working("Waiting for browser sign-in…")
+        h.model.reset()
+        #expect(h.model.step == .working("Waiting for browser sign-in…"))
+        #expect(h.model.codexName == "Work")
+    }
+
     @Test func codexCancelledMessage() async {
         let h = await makeAdd(loginExit: 1)
         await h.model.signInCodex()
