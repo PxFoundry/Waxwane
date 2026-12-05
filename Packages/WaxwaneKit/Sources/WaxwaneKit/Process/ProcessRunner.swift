@@ -145,10 +145,16 @@ private final class LineProcess: SpawnedProcess {
         await child.waitForExit()
     }
 
+    /// Reads with `read(2)`, which returns whatever has arrived. `FileHandle.read(upToCount:)` waits for
+    /// the full count or end of file, which would hold back a waiting child's lines until it exits.
     private static func splitLines(from handle: FileHandle, into continuation: AsyncStream<String>.Continuation) {
         var buffer = Data()
-        while let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
-            buffer.append(chunk)
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = read(handle.fileDescriptor, &chunk, chunk.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            buffer.append(contentsOf: chunk[..<count])
             while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
                 continuation.yield(String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self))
                 buffer.removeSubrange(buffer.startIndex...newline)

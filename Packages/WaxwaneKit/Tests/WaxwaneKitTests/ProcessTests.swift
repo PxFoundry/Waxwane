@@ -83,6 +83,33 @@ import Testing
         #expect(await process.waitForExit() == 0)
     }
 
+    /// A long-lived child, such as `cswap auto` or `codex app-server`, writes a line and then waits;
+    /// the line must arrive while it waits, not when it exits.
+    @Test func spawnDeliversLinesBeforeTheChildExits() async throws {
+        let process = try ProcessRunner().spawn(
+            Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo first; read x; echo second:$x"]))
+        defer { process.terminate() }
+        let lines = Mutex<[String]>([])
+        let reader = Task {
+            for await line in process.stdoutLines { lines.withLock { $0.append(line) } }
+        }
+        defer { reader.cancel() }
+
+        #expect(await waitUntil { lines.withLock { $0 } == ["first"] })
+        try process.writeLine("ping")
+        #expect(await waitUntil { lines.withLock { $0 } == ["first", "second:ping"] })
+    }
+
+    /// Polls `condition` for up to three seconds.
+    private func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
     @Test func spawnTerminateStopsChild() async throws {
         let process = try ProcessRunner().spawn(
             Command(executable: URL(filePath: "/bin/sleep"), arguments: ["5"]))
