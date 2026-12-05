@@ -1,0 +1,38 @@
+name: Waxwane
+options:
+  deploymentTarget:
+    macOS: "26.0"
+packages:
+  WaxwaneKit:
+    path: Packages/WaxwaneKit
+targets:
+  Waxwane:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - Waxwane
+    dependencies:
+      - package: WaxwaneKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pxfoundry.waxwane
+        PRODUCT_NAME: Waxwane
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_IDENTITY: "-"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Waxwane
+        MARKETING_VERSION: 0.1.0
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+schemes:
+  Waxwane:
+    build:
+      targets:
+        Waxwane: all
+    test:
+      targets:
+        - package: WaxwaneKit/WaxwaneKitTests
