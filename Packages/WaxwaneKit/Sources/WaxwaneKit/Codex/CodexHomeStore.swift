@@ -5,11 +5,15 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var displayName: String?
     public var isMain: Bool
+    /// The account's email as read when the home was added; nil for the main home and for homes added
+    /// before Waxwane stored it.
+    public var email: String?
 
-    public init(id: String, displayName: String?, isMain: Bool) {
+    public init(id: String, displayName: String?, isMain: Bool, email: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.isMain = isMain
+        self.email = email
     }
 
     public static let main = CodexHome(id: "main", displayName: nil, isMain: true)
@@ -54,9 +58,15 @@ public actor CodexHomeStore {
         return home
     }
 
-    public func commit(_ home: CodexHome, displayName: String?) throws {
+    /// The lowercased emails stored for the extra homes.
+    public func extraEmails() -> Set<String> {
+        Set(extras.compactMap { $0.email?.lowercased() })
+    }
+
+    public func commit(_ home: CodexHome, displayName: String?, email: String? = nil) throws {
         var committed = home
         committed.displayName = displayName
+        committed.email = email ?? home.email
         var updated = extras
         if let index = updated.firstIndex(where: { $0.id == home.id }) {
             updated[index] = committed
@@ -66,13 +76,19 @@ public actor CodexHomeStore {
         try save(updated)
     }
 
+    /// Removes a listed extra home and its directory. Any other id is ignored, so it can never
+    /// resolve to `codex-homes` itself or to a path outside it.
     public func remove(id: String) throws {
-        let updated = extras.filter { $0.id != id }
-        let directory = homesDirectory.appending(path: id)
-        if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
-            try FileManager.default.removeItem(at: directory)
-        }
-        try save(updated)
+        guard extras.contains(where: { $0.id == id }) else { return }
+        try removeDirectory(id: id)
+        try save(extras.filter { $0.id != id })
+    }
+
+    /// Deletes the directory of a home from `createPendingHome()` that was never committed.
+    /// A listed home, or an id `createPendingHome()` couldn't have made, is left alone.
+    public func discardPending(_ home: CodexHome) throws {
+        guard isUnlistedHomeID(home.id) else { return }
+        try removeDirectory(id: home.id)
     }
 
     public func rename(id: String, to name: String?) throws {
@@ -80,6 +96,18 @@ public actor CodexHomeStore {
         var updated = extras
         updated[index].displayName = name
         try save(updated)
+    }
+
+    /// A UUID, as `createPendingHome()` names homes, that isn't a listed extra.
+    private func isUnlistedHomeID(_ id: String) -> Bool {
+        UUID(uuidString: id) != nil && !extras.contains { $0.id == id }
+    }
+
+    private func removeDirectory(id: String) throws {
+        let directory = homesDirectory.appending(path: id)
+        if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
+            try FileManager.default.removeItem(at: directory)
+        }
     }
 
     private func save(_ homes: [CodexHome]) throws {

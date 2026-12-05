@@ -20,5 +20,7 @@ func userMessage(for error: any Error) -> String {
         return "\(email) is already added"
     case .loginCancelled:
         return "Login cancelled"
+    case .codexMainUnverified:
+        return "Couldn't verify your main Codex account; try again."
     }
 }

@@ -7,4 +7,6 @@ public enum WaxwaneError: Error, Equatable, Sendable {
     case timeout
     case duplicateCodexAccount(email: String)
     case loginCancelled
+    /// The main Codex account couldn't be read, so a new account can't be checked against it.
+    case codexMainUnverified
 }

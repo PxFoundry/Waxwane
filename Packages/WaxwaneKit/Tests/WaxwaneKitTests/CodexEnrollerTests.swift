@@ -13,15 +13,18 @@ import Testing
         #"{"account":{"email":"\#(email)","planType":"plus","type":"chatgpt","workspaceName":null}}"#
     }
 
+    /// `rpc` answers for the new home and `main` for Codex's default home (a nil `CODEX_HOME`).
     private func makeEnroller(
         root: URL,
         exitCode: Int32 = 0,
         locator: FakeLocator = FakeLocator(),
-        rpc: FakeCodexRPC
+        rpc: FakeCodexRPC,
+        main: FakeCodexRPC = FakeCodexRPC(account: CodexEnrollerTests.accountJSON("main@example.com"))
     ) -> (CodexEnroller, CodexHomeStore, FakeRunner) {
         let store = CodexHomeStore(root: root)
         let runner = FakeRunner { _ in ProcessResult(exitCode: exitCode, stdout: Data(), stderr: Data()) }
-        let enroller = CodexEnroller(store: store, runner: runner, locator: locator, connector: { _ in rpc })
+        let enroller = CodexEnroller(
+            store: store, runner: runner, locator: locator, connector: { home in home == nil ? main : rpc })
         return (enroller, store, runner)
     }
 
@@ -112,5 +115,79 @@ import Testing
         }
         #expect(pendingDirectories(root).isEmpty)
         #expect(rpc.closeCount == 1)
+    }
+
+    // MARK: Duplicate guard against the live main account and stored extras
+
+    /// The snapshot can lack main's email (its read fell back to the session log, or failed), so
+    /// main is read live at enrolment.
+    @Test func duplicateOfLiveMainIsRejectedWithoutSnapshot() async throws {
+        let root = try makeRoot()
+        let main = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
+        let rpc = FakeCodexRPC(account: Self.accountJSON("Main@Example.com"))
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc, main: main)
+        await #expect(throws: WaxwaneError.duplicateCodexAccount(email: "Main@Example.com")) {
+            try await enroller.enroll(displayName: nil, knownEmails: [])
+        }
+        #expect(await store.homes().count == 1)
+        #expect(pendingDirectories(root).isEmpty)
+        #expect(main.methods == ["account/read"])
+        #expect(main.closeCount == 1)
+        #expect(rpc.closeCount == 1)
+    }
+
+    @Test func unreadableMainRefusesEnrolment() async throws {
+        let root = try makeRoot()
+        let main = FakeCodexRPC(failing: ["account/read"])
+        let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc, main: main)
+        await #expect(throws: WaxwaneError.codexMainUnverified) {
+            try await enroller.enroll(displayName: nil, knownEmails: [])
+        }
+        #expect(userMessage(for: WaxwaneError.codexMainUnverified)
+            == "Couldn't verify your main Codex account; try again.")
+        #expect(await store.homes().count == 1)
+        #expect(pendingDirectories(root).isEmpty)
+        #expect(main.closeCount == 1)
+    }
+
+    /// A main home that isn't signed in has no email to clash with.
+    @Test func signedOutMainAllowsEnrolment() async throws {
+        let main = FakeCodexRPC(account: #"{"account":null}"#)
+        let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
+        let (enroller, store, _) = makeEnroller(root: try makeRoot(), rpc: rpc, main: main)
+        _ = try await enroller.enroll(displayName: nil, knownEmails: [])
+        #expect(await store.homes().count == 2)
+    }
+
+    @Test func duplicateOfStoredExtraIsRejected() async throws {
+        let root = try makeRoot()
+        let rpc = FakeCodexRPC(account: Self.accountJSON("side@example.com"))
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
+        let existing = try await store.createPendingHome()
+        try await store.commit(existing, displayName: "Side", email: "SIDE@example.com")
+
+        await #expect(throws: WaxwaneError.duplicateCodexAccount(email: "side@example.com")) {
+            try await enroller.enroll(displayName: nil, knownEmails: [])
+        }
+        #expect(await store.homes().map(\.id) == ["main", existing.id])
+        #expect(pendingDirectories(root) == [existing.id])
+    }
+
+    @Test func enrolmentStoresTheEmail() async throws {
+        let root = try makeRoot()
+        let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
+        let (enroller, _, _) = makeEnroller(root: root, rpc: rpc)
+        _ = try await enroller.enroll(displayName: nil, knownEmails: [])
+        #expect(await CodexHomeStore(root: root).extraEmails() == ["new@example.com"])
+    }
+
+    /// With no name given, the spec §8.4 default applies: workspace name, else the email name.
+    @Test func blankNameUsesTheSpecDefault() async throws {
+        let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
+        let (enroller, store, _) = makeEnroller(root: try makeRoot(), rpc: rpc)
+        let account = try await enroller.enroll(displayName: nil, knownEmails: [])
+        #expect(account.displayName == "new")
+        #expect(await store.homes().last?.displayName == nil)
     }
 }

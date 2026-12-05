@@ -57,12 +57,14 @@ public final class AddAccountViewModel {
 
     public func signInCodex() async {
         let trimmed = codexName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = trimmed.isEmpty ? "Codex account" : trimmed
+        // A blank name lets the enroller apply the spec §8.4 default.
+        let name = trimmed.isEmpty ? nil : trimmed
         let known = Set(
             coordinator.snapshot.accounts.filter { $0.agent == .codex }.compactMap { $0.email?.lowercased() })
         step = .working("Waiting for browser sign-in…")
+        let added: Account
         do {
-            _ = try await enroller.enroll(displayName: name, knownEmails: known)
+            added = try await enroller.enroll(displayName: name, knownEmails: known)
         } catch WaxwaneError.duplicateCodexAccount(let email) {
             step = .failed(
                 "That account is already in Waxwane (\(email)). Each Codex account can only live in one place, or one of them gets signed out.")
@@ -75,7 +77,7 @@ public final class AddAccountViewModel {
             return
         }
         await coordinator.refresh(detail: .full)
-        step = .done("Added \(name)")
+        step = .done("Added \(added.displayName)")
     }
 
     private func addClaude(_ action: (any ClaudeAccountActions) async throws -> Void) async {

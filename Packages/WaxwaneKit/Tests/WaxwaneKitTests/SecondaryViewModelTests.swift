@@ -275,10 +275,12 @@ private final class GatedHTTP: HTTPFetching {
         let claude = SecondaryClaudeActions(failure: failure)
         let rpc = FakeCodexRPC(
             account: #"{"account":{"email":"\#(codexEmail)","planType":"plus","type":"chatgpt","workspaceName":null}}"#)
+        let main = FakeCodexRPC(
+            account: #"{"account":{"email":"main@example.com","planType":"plus","type":"chatgpt","workspaceName":null}}"#)
         let runner = FakeRunner { _ in ProcessResult(exitCode: loginExit, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
             store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent()),
-            runner: runner, locator: FakeLocator(), connector: { _ in rpc })
+            runner: runner, locator: FakeLocator(), connector: { home in home == nil ? main : rpc })
         let model = AddAccountViewModel(
             actions: actions ? claude : nil, enroller: enroller, coordinator: coordinator)
         return AddHarness(model: model, actions: claude, provider: provider, rpc: rpc, runner: runner)
@@ -350,7 +352,8 @@ private final class GatedHTTP: HTTPFetching {
         let h = await makeAdd()
         h.model.codexName = "   "
         await h.model.signInCodex()
-        #expect(h.model.step == .done("Added Codex account"))
+        // No name: the spec §8.4 default, the email name here, not a made-up "Codex account".
+        #expect(h.model.step == .done("Added new"))
     }
 
     @Test func codexDuplicateMessage() async {

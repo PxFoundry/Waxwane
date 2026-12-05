@@ -21,9 +21,16 @@ public actor CodexEnroller {
 
     /// Runs `codex login` in a new private home and lists the home once it's confirmed to be a new account.
     ///
-    /// - Parameter knownEmails: The lowercased emails of the Codex accounts already shown, main included.
-    /// - Throws: `.duplicateCodexAccount` if the account is already known, `.loginCancelled` if login
-    ///   exits non-zero. Any failure removes the new home.
+    /// The duplicate guard compares the new account's email with the main account's, read live from
+    /// `~/.codex`, with the emails stored for the extra homes, and with `knownEmails`.
+    ///
+    /// - Parameters:
+    ///   - displayName: A name set in Waxwane, or nil for the spec §8.4 default (workspace name, else
+    ///     the email name).
+    ///   - knownEmails: Further lowercased emails to refuse, such as the Codex accounts on show.
+    /// - Throws: `.duplicateCodexAccount` if the account is already known, `.codexMainUnverified` if the
+    ///   main account can't be read, `.loginCancelled` if login exits non-zero, and `CancellationError`
+    ///   if the task is cancelled, which also stops `codex login`. Any failure removes the new home.
     public func enroll(displayName: String?, knownEmails: Set<String>) async throws -> Account {
         guard let codex = await locator.locate(.codex) else {
             throw WaxwaneError.executableNotFound("codex")
@@ -32,7 +39,7 @@ public actor CodexEnroller {
         do {
             return try await signIn(home, codex: codex, displayName: displayName, knownEmails: knownEmails)
         } catch {
-            try? await store.remove(id: home.id)
+            try? await store.discardPending(home)
             throw error
         }
     }
@@ -47,26 +54,46 @@ public actor CodexEnroller {
             Command(executable: codex, arguments: ["login"], environment: environment, timeout: .seconds(600)))
         guard login.exitCode == 0 else { throw WaxwaneError.loginCancelled }
 
-        let client = try await connector(directory)
-        let read: CodexAccountRead
+        let read = try await readAccount(home: directory)
+        guard let email = read.account?.email else {
+            throw WaxwaneError.commandFailed(command: "codex login", message: "Codex did not report an account email")
+        }
+
+        var taken = knownEmails.union(await store.extraEmails())
+        if let mainEmail = try await mainEmail() { taken.insert(mainEmail.lowercased()) }
+        if taken.contains(email.lowercased()) {
+            throw WaxwaneError.duplicateCodexAccount(email: email)
+        }
+
+        try await store.commit(home, displayName: displayName, email: email)
+        var committed = home
+        committed.displayName = displayName
+        committed.email = email
+        return CodexProvider.makeAccount(
+            home: committed, account: read.account, limits: nil, mainEmail: nil, fetchedAt: Date())
+    }
+
+    /// The main account's email, read live from Codex's default home; nil when it isn't signed in.
+    private func mainEmail() async throws -> String? {
         do {
-            read = try await client.call("account/read", params: EmptyParams())
+            return try await readAccount(home: nil).account?.email
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw WaxwaneError.codexMainUnverified
+        }
+    }
+
+    /// Reads `account/read` for a home, closing the connection on every path.
+    private func readAccount(home: URL?) async throws -> CodexAccountRead {
+        let client = try await connector(home)
+        do {
+            let read: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+            await client.close()
+            return read
         } catch {
             await client.close()
             throw error
         }
-        await client.close()
-
-        guard let email = read.account?.email else {
-            throw WaxwaneError.commandFailed(command: "codex login", message: "Codex did not report an account email")
-        }
-        if knownEmails.contains(email.lowercased()) {
-            throw WaxwaneError.duplicateCodexAccount(email: email)
-        }
-        try await store.commit(home, displayName: displayName)
-        var committed = home
-        committed.displayName = displayName
-        return CodexProvider.makeAccount(
-            home: committed, account: read.account, limits: nil, mainEmail: nil, fetchedAt: Date())
     }
 }
