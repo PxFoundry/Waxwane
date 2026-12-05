@@ -1,0 +1,149 @@
+import Foundation
+
+/// Opens a connection to Codex for one home; nil means Codex's default `~/.codex`.
+public typealias CodexConnector = @Sendable (_ codexHome: URL?) async throws -> any CodexRPC
+
+/// Reads Codex usage for the main home and every extra home (spec §7.3).
+public struct CodexProvider: UsageProvider {
+    public var agent: Agent { .codex }
+
+    private let store: CodexHomeStore
+    private let connector: CodexConnector
+    private let rollout: CodexRolloutReader
+
+    public init(store: CodexHomeStore, connector: @escaping CodexConnector, rollout: CodexRolloutReader) {
+        self.store = store
+        self.connector = connector
+        self.rollout = rollout
+    }
+
+    private enum Outcome: Sendable {
+        case read(account: CodexAccountRead.Account?, limits: CodexRateLimitsRead, fetchedAt: Date)
+        case failed(String)
+    }
+
+    public func accounts(detail: FetchDetail) async throws -> [Account] {
+        let homes = await store.homes()
+        var outcomes = [Outcome?](repeating: nil, count: homes.count)
+        await withTaskGroup(of: (Int, Outcome).self) { group in
+            for (index, home) in homes.enumerated() {
+                group.addTask { (index, await read(home, detail: detail)) }
+            }
+            for await (index, outcome) in group { outcomes[index] = outcome }
+        }
+
+        var mainEmail: String?
+        if case .read(let account, _, _)? = outcomes.first {
+            mainEmail = account?.email
+        }
+        return zip(homes, outcomes).map { home, outcome in
+            switch outcome {
+            case .read(let account, let limits, let fetchedAt)?:
+                return Self.makeAccount(
+                    home: home, account: account, limits: limits, mainEmail: mainEmail, fetchedAt: fetchedAt)
+            case .failed(let message)?:
+                return Self.failedAccount(home: home, message: message)
+            case nil:
+                return Self.failedAccount(home: home, message: "no result")
+            }
+        }
+    }
+
+    public static func makeAccount(
+        home: CodexHome,
+        account: CodexAccountRead.Account?,
+        limits: CodexRateLimitsRead?,
+        mainEmail: String?,
+        fetchedAt: Date
+    ) -> Account {
+        let email = account?.email
+        let isDuplicate = !home.isMain && email != nil && mainEmail != nil
+            && email?.lowercased() == mainEmail?.lowercased()
+        let plan = limits?.rateLimits.planType ?? account?.planType
+        let credits = limits?.rateLimitResetCredits.map { credits in
+            ResetCredits(
+                availableCount: credits.availableCount,
+                credits: (credits.credits ?? []).map { credit in
+                    ResetCredit(
+                        id: credit.id, title: credit.title,
+                        expiresAt: credit.expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+                })
+        }
+        return Account(
+            id: home.isMain ? .codexMain : .codex(homeID: home.id),
+            agent: .codex,
+            displayName: displayName(home: home, account: account),
+            email: email,
+            isActive: home.isMain,
+            canSwitch: false,
+            status: isDuplicate ? .duplicateOfMain : .ok,
+            windows: [limits?.rateLimits.primary, limits?.rateLimits.secondary].compactMap { $0.map(window) },
+            resetCredits: credits,
+            planLabel: plan.map { $0.prefix(1).uppercased() + $0.dropFirst() },
+            fetchedAt: fetchedAt)
+    }
+
+    // MARK: Private
+
+    private func read(_ home: CodexHome, detail: FetchDetail) async -> Outcome {
+        let directory = await store.directory(for: home)
+        do {
+            let client = try await connector(directory)
+            do {
+                let account: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+                let limits: CodexRateLimitsRead = try await client.call(
+                    "account/rateLimits/read",
+                    params: CodexRateLimitsParams(excludeResetCreditDetails: detail == .background))
+                await client.close()
+                return .read(account: account.account, limits: limits, fetchedAt: Date())
+            } catch {
+                await client.close()
+                throw error
+            }
+        } catch {
+            if home.isMain, let (limits, modified) = try? rollout.latest() {
+                return .read(account: nil, limits: limits, fetchedAt: modified)
+            }
+            return .failed(Self.message(for: error))
+        }
+    }
+
+    private static func message(for error: any Error) -> String {
+        switch error as? WaxwaneError {
+        case .timeout?: "timed out"
+        case .rpc(_, let message)?: message
+        default: "\(error)"
+        }
+    }
+
+    private static func failedAccount(home: CodexHome, message: String) -> Account {
+        Account(
+            id: home.isMain ? .codexMain : .codex(homeID: home.id),
+            agent: .codex,
+            displayName: displayName(home: home, account: nil),
+            isActive: home.isMain,
+            status: .fetchFailed(message: message))
+    }
+
+    private static func displayName(home: CodexHome, account: CodexAccountRead.Account?) -> String {
+        if let name = home.displayName { return name }
+        if home.isMain { return "Main" }
+        if let workspace = account?.workspaceName { return workspace }
+        if let email = account?.email { return String(email.prefix { $0 != "@" }) }
+        return "Codex"
+    }
+
+    private static func window(_ window: CodexRateLimitsRead.Window) -> UsageWindow {
+        let kind: WindowKind =
+            switch window.windowDurationMins {
+            case 300?: .fiveHour
+            case 10080?: .weekly
+            case let minutes?: .scoped(name: "\(minutes / 60)h")
+            case nil: .scoped(name: "?")
+            }
+        return UsageWindow(
+            kind: kind,
+            usedPercent: Double(window.usedPercent),
+            resetsAt: window.resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+    }
+}
