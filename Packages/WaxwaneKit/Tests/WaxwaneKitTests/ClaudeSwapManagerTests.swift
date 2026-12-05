@@ -173,6 +173,8 @@ private func manager(
         let (m, runner) = manager { _ in ok("") }
         try await m.uninstallLegacyMenuBar()
         #expect(runner.commands.first?.arguments == ["menubar", "--uninstall-service"])
+        // Uninstalling the service can take as long as checking its status, or longer.
+        #expect(runner.commands.first?.timeout == .seconds(120))
         let (failing, _) = manager { _ in ok("", err: "x", code: 1) }
         await #expect(throws: WaxwaneError.self) { try await failing.uninstallLegacyMenuBar() }
     }

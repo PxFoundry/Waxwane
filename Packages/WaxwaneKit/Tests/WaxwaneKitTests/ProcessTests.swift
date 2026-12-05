@@ -195,6 +195,38 @@ import Testing
         #expect(await locator.locate(.uv) == URL(filePath: "/usr/local/bin/uv"))
     }
 
+    /// Spec §7.5: the login shell is asked once. A miss is remembered for ten minutes, or until
+    /// `invalidate()`, while the fixed directories are still checked on every lookup.
+    @Test func locatorAsksTheLoginShellOncePerMiss() async {
+        let clock = ManualClock()
+        let installed = Mutex<Set<String>>([])
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data()) }
+        let locator = ExecutableLocator(
+            home: home, overrides: { [:] },
+            fileIsExecutable: { path in installed.withLock { $0.contains(path) } },
+            runner: runner, now: { clock.now() })
+
+        #expect(await locator.locate(.cswap) == nil)
+        #expect(await locator.locate(.cswap) == nil)
+        #expect(runner.commands.count == 1)
+
+        clock.advance(by: 9 * 60)
+        #expect(await locator.locate(.cswap) == nil)
+        #expect(runner.commands.count == 1)
+        clock.advance(by: 2 * 60)
+        #expect(await locator.locate(.cswap) == nil)
+        #expect(runner.commands.count == 2)
+
+        await locator.invalidate()
+        #expect(await locator.locate(.cswap) == nil)
+        #expect(runner.commands.count == 3)
+
+        // A tool installed into a searched directory is found despite the remembered miss.
+        installed.withLock { _ = $0.insert("/Users/test/.local/bin/cswap") }
+        #expect(await locator.locate(.cswap) == URL(filePath: "/Users/test/.local/bin/cswap"))
+        #expect(runner.commands.count == 3)
+    }
+
     @Test func locatorReResolvesWhenCachedExecutableDisappears() async {
         let installed = Mutex<Set<String>>(["/opt/homebrew/bin/codex", "/usr/local/bin/codex"])
         let locator = ExecutableLocator(

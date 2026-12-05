@@ -55,20 +55,7 @@ public final class ClaudeSwapStatusViewModel {
     /// when its status couldn't be read.
     public func refresh(force: Bool) async {
         installState = await manager.detect()
-
-        var persisted = await settingsStore.load()
-        if force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) {
-            // A failed check keeps the last known version and leaves the check due.
-            if let latest = try? await manager.latestVersion() {
-                let checkedAt = now()
-                // Only these two fields are written, so a setting changed during the fetch survives.
-                persisted = (try? await settingsStore.update {
-                    $0.latestClaudeSwapVersion = latest
-                    $0.lastUpdateCheck = checkedAt
-                }) ?? persisted
-            }
-        }
-        latestVersion = persisted.latestClaudeSwapVersion
+        await checkLatestVersion(force: force)
 
         let status = await manager.legacyMenuBarStatus()
         legacy = status
@@ -79,6 +66,37 @@ public final class ClaudeSwapStatusViewModel {
         }
     }
 
+    /// The daily check (spec §7.4): asks PyPI for the latest version only when a check is due.
+    public func checkForUpdatesIfDue() async {
+        await checkLatestVersion(force: false)
+    }
+
+    /// "Check for updates" in settings: detects the installed version and asks PyPI now, then says
+    /// what it found in `lastOutput`.
+    public func checkForUpdates() async {
+        busy = true
+        defer { busy = false }
+        installState = await manager.detect()
+        if let error = await checkLatestVersion(force: true) {
+            lastOutput = "Couldn't check for updates: \(userMessage(for: error))"
+        } else if let update = updateAvailable {
+            lastOutput = "Update available (\(update))."
+        } else if case .installed(let version)? = installState {
+            lastOutput = "claude-swap \(version) is up to date."
+        } else {
+            lastOutput = latestVersion.map { "The latest claude-swap is \($0)." }
+        }
+    }
+
+    /// "Check again" after installing by hand: forgets earlier lookups, so a claude-swap or uv
+    /// installed since is found, then refreshes.
+    public func checkAgain() async {
+        await manager.invalidateLocations()
+        await refresh(force: false)
+    }
+
+    /// Installs claude-swap, then refreshes and restarts auto-switch, which stopped with "cswap not
+    /// found" if it was on. The restart does nothing while auto-switch is off or blocked.
     public func install() async {
         busy = true
         defer { busy = false }
@@ -89,6 +107,7 @@ public final class ClaudeSwapStatusViewModel {
             return
         }
         await refresh(force: false)
+        autoSwitch.restart()
     }
 
     public func upgrade() async {
@@ -106,6 +125,29 @@ public final class ClaudeSwapStatusViewModel {
             return
         }
         await refresh(force: true)
+    }
+
+    /// Asks PyPI for the latest version when `force` is set or a check is due, and records it with the
+    /// check time. A failed check keeps the last known version, leaves the check due and returns the error.
+    @discardableResult
+    private func checkLatestVersion(force: Bool) async -> (any Error)? {
+        var persisted = await settingsStore.load()
+        var failure: (any Error)?
+        if force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) {
+            do {
+                let latest = try await manager.latestVersion()
+                let checkedAt = now()
+                // Only these two fields are written, so a setting changed during the fetch survives.
+                persisted = (try? await settingsStore.update {
+                    $0.latestClaudeSwapVersion = latest
+                    $0.lastUpdateCheck = checkedAt
+                }) ?? persisted
+            } catch {
+                failure = error
+            }
+        }
+        latestVersion = persisted.latestClaudeSwapVersion
+        return failure
     }
 
     /// Uninstalls claude-swap's menu bar service, which frees auto-switch for Waxwane.

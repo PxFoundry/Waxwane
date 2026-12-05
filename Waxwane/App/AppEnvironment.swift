@@ -149,6 +149,19 @@ import WaxwaneKit
         coordinator.start(interval: settings.settings.refreshInterval)
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
         await claudeSwapStatus.refresh(force: false)
+        checkForUpdatesDaily()
+    }
+
+    /// Spec §7.4: check PyPI for a newer claude-swap once a day. The launch refresh covers the first
+    /// check; this looks hourly and asks PyPI only once a check is due.
+    private func checkForUpdatesDaily() {
+        let claudeSwapStatus = claudeSwapStatus
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(60 * 60))
+                await claudeSwapStatus.checkForUpdatesIfDue()
+            }
+        }
     }
 
     // MARK: Menu bar

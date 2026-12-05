@@ -15,8 +15,13 @@ public protocol ExecutableLocating: Sendable {
 ///
 /// Search order: the user's override, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`,
 /// then the login shell's `command -v`. Found executables are cached until `invalidate()`
-/// or until they stop being executable; misses are not cached.
+/// or until they stop being executable. The login shell is asked once: a miss there is remembered
+/// for `shellMissLifetime` or until `invalidate()`, while the override and directories are still
+/// checked on every lookup.
 public actor ExecutableLocator: ExecutableLocating {
+    /// How long a tool the login shell couldn't find is not asked about again.
+    static let shellMissLifetime: TimeInterval = 10 * 60
+
     public nonisolated let childEnvironment: [String: String]
 
     private let homePath: String
@@ -24,7 +29,10 @@ public actor ExecutableLocator: ExecutableLocating {
     private let overrides: @Sendable () -> [String: String]
     private let fileIsExecutable: @Sendable (String) -> Bool
     private let runner: any ProcessRunning
+    private let now: @Sendable () -> Date
     private var cache: [Tool: URL] = [:]
+    /// When the login shell last failed to find each tool.
+    private var shellMisses: [Tool: Date] = [:]
 
     /// - Parameters:
     ///   - overrides: User-chosen paths keyed by `Tool.rawValue`.
@@ -32,7 +40,8 @@ public actor ExecutableLocator: ExecutableLocating {
         home: URL,
         overrides: @escaping @Sendable () -> [String: String],
         fileIsExecutable: @escaping @Sendable (String) -> Bool,
-        runner: any ProcessRunning
+        runner: any ProcessRunning,
+        now: @escaping @Sendable () -> Date = Date.init
     ) {
         var homePath = home.path(percentEncoded: false)
         if homePath.count > 1, homePath.hasSuffix("/") { homePath.removeLast() }
@@ -45,6 +54,7 @@ public actor ExecutableLocator: ExecutableLocating {
         self.overrides = overrides
         self.fileIsExecutable = fileIsExecutable
         self.runner = runner
+        self.now = now
     }
 
     public func locate(_ tool: Tool) async -> URL? {
@@ -60,6 +70,7 @@ public actor ExecutableLocator: ExecutableLocating {
 
     public func invalidate() {
         cache = [:]
+        shellMisses = [:]
     }
 
     private func search(_ tool: Tool) async -> String? {
@@ -71,7 +82,13 @@ public actor ExecutableLocator: ExecutableLocating {
             let path = directory + "/" + tool.rawValue
             if fileIsExecutable(path) { return path }
         }
-        return await askLoginShell(tool)
+        if let miss = shellMisses[tool], now().timeIntervalSince(miss) < Self.shellMissLifetime { return nil }
+        guard let path = await askLoginShell(tool) else {
+            shellMisses[tool] = now()
+            return nil
+        }
+        shellMisses[tool] = nil
+        return path
     }
 
     private func askLoginShell(_ tool: Tool) async -> String? {

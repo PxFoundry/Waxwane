@@ -117,11 +117,17 @@ public actor ClaudeSwapManager {
 
     public func uninstallLegacyMenuBar() async throws {
         guard let executable = await locator.locate(.cswap) else { throw WaxwaneError.executableNotFound("cswap") }
+        // Like `--service-status`, this is slow on a real Mac.
         let result = try await runner.run(
             Command(
                 executable: executable, arguments: ["menubar", "--uninstall-service"],
-                environment: locator.childEnvironment))
+                environment: locator.childEnvironment, timeout: .seconds(120)))
         try Self.requireSuccess(result, command: "cswap menubar --uninstall-service")
+    }
+
+    /// Forgets where the tools were found, and which weren't, so the next lookup searches again.
+    public func invalidateLocations() async {
+        await locator.invalidate()
     }
 
     // MARK: Helpers

@@ -79,13 +79,18 @@ struct ClaudeSwapSetupView: View {
                         .accessibilityLabel("Copy step \(index + 1)")
                     }
                 }
-                Button("Check again") { Task { await model.refresh(force: false) } }
+                Button("Check again") { Task { await model.checkAgain() } }
                     .disabled(model.busy)
             }
         }
-        if let update = model.updateAvailable {
-            Button("Update to \(update)") { Task { await model.upgrade() } }
-                .disabled(model.busy)
+        if case .installed? = model.installState {
+            HStack {
+                if let update = model.updateAvailable {
+                    Button("Update to \(update)") { Task { await model.upgrade() } }
+                }
+                Button("Check for updates") { Task { await model.checkForUpdates() } }
+            }
+            .disabled(model.busy)
         }
     }
 

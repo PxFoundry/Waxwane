@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 @testable import WaxwaneKit
@@ -630,6 +631,115 @@ private final class GatedHTTP: HTTPFetching {
         await h.model.install()
         #expect(h.model.lastOutput == "uv wasn't found")
         #expect(!h.model.busy)
+    }
+
+    // MARK: Update checks (spec §7.4: daily, and on demand from settings)
+
+    @Test func checkForUpdatesFetchesEvenWhenNotDue() async {
+        let settings = WaxwaneSettings(lastUpdateCheck: ManualClock().now(), latestClaudeSwapVersion: "1.2.0")
+        let (h, _) = await makeStatus(installed: "1.2.0", latest: "1.3.0", settings: settings)
+        await h.model.checkForUpdates()
+        #expect(h.http.urls.count == 1)
+        #expect(h.model.installState == .installed(version: "1.2.0"))
+        #expect(h.model.updateAvailable == "1.3.0")
+        #expect(h.model.lastOutput == "Update available (1.3.0).")
+        #expect(await h.store.load().lastUpdateCheck == h.clock.now())
+        #expect(!h.model.busy)
+    }
+
+    @Test func checkForUpdatesSaysWhenUpToDate() async {
+        let (h, _) = await makeStatus(installed: "1.3.0", latest: "1.3.0")
+        await h.model.checkForUpdates()
+        #expect(h.model.lastOutput == "claude-swap 1.3.0 is up to date.")
+    }
+
+    @Test func checkForUpdatesReportsAFailedCheck() async {
+        let settings = WaxwaneSettings(latestClaudeSwapVersion: "1.2.5")
+        let (h, _) = await makeStatus(httpBody: "not json", settings: settings)
+        await h.model.checkForUpdates()
+        #expect(h.model.lastOutput?.hasPrefix("Couldn't check for updates: ") == true)
+        #expect(h.model.latestVersion == "1.2.5")
+    }
+
+    @Test func dailyCheckRunsOnlyWhenDue() async {
+        let settings = WaxwaneSettings(lastUpdateCheck: ManualClock().now(), latestClaudeSwapVersion: "1.2.0")
+        let (h, _) = await makeStatus(installed: "1.2.0", latest: "1.3.0", settings: settings)
+        await h.model.checkForUpdatesIfDue()
+        #expect(h.http.urls.isEmpty)
+
+        h.clock.advance(by: UpdateCheckPolicy.interval)
+        await h.model.checkForUpdatesIfDue()
+        #expect(h.http.urls.count == 1)
+        #expect(h.model.latestVersion == "1.3.0")
+        #expect(await h.store.load().lastUpdateCheck == h.clock.now())
+        // The daily check only asks PyPI; it doesn't run cswap.
+        #expect(h.runner.commands.isEmpty)
+    }
+
+    // MARK: Check again and install
+
+    /// Records invalidations; cswap is found once `installed` is set.
+    private final class SwitchableLocator: ExecutableLocating {
+        private let state = Mutex((installed: false, invalidations: 0))
+        let childEnvironment: [String: String] = ["PATH": "/fake/bin", "HOME": "/fake"]
+
+        var invalidations: Int { state.withLock { $0.invalidations } }
+        func install() { state.withLock { $0.installed = true } }
+
+        func locate(_ tool: Tool) async -> URL? {
+            tool != .cswap || state.withLock({ $0.installed }) ? URL(filePath: "/fake/\(tool.rawValue)") : nil
+        }
+
+        func invalidate() async { state.withLock { $0.invalidations += 1 } }
+    }
+
+    private func makeSwitchable() async -> (ClaudeSwapStatusViewModel, AutoSwitchHost, SwitchableLocator) {
+        let locator = SwitchableLocator()
+        let runner = FakeRunner { command in
+            let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
+            switch command.arguments.first {
+            case "tool":
+                locator.install()
+                return ok("installed\n")
+            case "--version": return ok("cswap 1.2.0\n")
+            case "menubar": return ok(secondaryLegacyOff)
+            default: return ok("")
+            }
+        }
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
+        let autoSwitch = AutoSwitchHost(
+            spawner: FakeAutoSpawner(), locator: locator, notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}")),
+            settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
+        return (model, autoSwitch, locator)
+    }
+
+    /// "Check again" finds a claude-swap installed from Terminal, so it forgets earlier misses first.
+    @Test func checkAgainForgetsCachedLocations() async {
+        let (model, _, locator) = await makeSwitchable()
+        await model.refresh(force: false)
+        #expect(model.installState == .missing(uvAvailable: true))
+        let before = locator.invalidations
+        locator.install()
+        await model.checkAgain()
+        #expect(locator.invalidations == before + 1)
+        #expect(model.installState == .installed(version: "1.2.0"))
+    }
+
+    /// Auto-switch stopped with "cswap not found" starts once claude-swap is installed.
+    @Test func installRestartsStoppedAutoSwitch() async {
+        let (model, autoSwitch, _) = await makeSwitchable()
+        autoSwitch.setEnabled(true)
+        await model.refresh(force: false)
+        for await state in Observations({ autoSwitch.state }) where state == .stopped(reason: "cswap not found") {
+            break
+        }
+        await model.install()
+        #expect(model.installState == .installed(version: "1.2.0"))
+        #expect(autoSwitch.state == .starting || autoSwitch.state == .running)
     }
 
     @Test func uvInstallSteps() async {
