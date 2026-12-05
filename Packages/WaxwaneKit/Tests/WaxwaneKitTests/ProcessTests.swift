@@ -46,6 +46,17 @@ import Testing
         #expect(clock.now - start < .seconds(2))
     }
 
+    @Test func runnerTimesOutWhenGrandchildHoldsPipe() async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        await #expect(throws: WaxwaneError.timeout) {
+            try await ProcessRunner().run(
+                Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 5 & echo hi"],
+                        timeout: .milliseconds(300)))
+        }
+        #expect(clock.now - start < .seconds(2))
+    }
+
     @Test func runnerPassesEnvironment() async throws {
         let result = try await ProcessRunner().run(
             Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", "echo $WAXWANE_TEST"],

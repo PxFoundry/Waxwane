@@ -14,48 +14,96 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
 
         // Read both streams and write stdin concurrently, so a child that fills one
         // pipe while we're busy with another can't deadlock.
-        let output = Self.readToEnd(stdout.fileHandleForReading)
-        let errors = Self.readToEnd(stderr.fileHandleForReading)
-        if let stdin, let data = command.stdin {
-            Self.write(data, to: stdin.fileHandleForWriting)
+        let output = PipeReader(stdout.fileHandleForReading)
+        let errors = PipeReader(stderr.fileHandleForReading)
+        let input: PipeWriter? = if let stdin, let data = command.stdin {
+            PipeWriter(stdin.fileHandleForWriting, data: data)
+        } else {
+            nil
         }
 
+        // The deadline covers the reads as well as the exit: a grandchild that inherited
+        // the pipes can keep them open after the child itself has exited.
+        let abort: @Sendable () -> Void = {
+            child.stop()
+            output.stop()
+            errors.stop()
+            input?.stop()
+        }
         let watchdog = Task {
             try await Task.sleep(for: command.timeout)
-            child.stop()
+            abort()
         }
-        let exitCode = await withTaskCancellationHandler {
-            await child.waitForExit()
+        let result = await withTaskCancellationHandler {
+            let exitCode = await child.waitForExit()
+            return ProcessResult(exitCode: exitCode, stdout: await output.data(), stderr: await errors.data())
         } onCancel: {
-            child.stop()
+            abort()
         }
         watchdog.cancel()
-        // Don't wait for the readers on these paths: a grandchild may still hold the pipes open.
         if (try? await watchdog.value) != nil { throw WaxwaneError.timeout }
         try Task.checkCancellation()
-
-        return ProcessResult(exitCode: exitCode, stdout: await output.value, stderr: await errors.value)
+        return result
     }
 
     public func spawn(_ command: Command) throws -> any SpawnedProcess {
         try LineProcess(command)
     }
+}
 
-    private static func readToEnd(_ handle: FileHandle) -> Task<Data, Never> {
-        Task {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().async {
-                    continuation.resume(returning: (try? handle.readToEnd()) ?? Data())
-                }
+/// Reads a pipe to its end without tying up a thread; `stop()` ends the read early.
+private final class PipeReader: Sendable {
+    private let channel: DispatchIO
+    private let result = Promise<Data>()
+
+    init(_ handle: FileHandle) {
+        // The channel owns its own descriptor, so closing it can't race the FileHandle's.
+        let fd = dup(handle.fileDescriptor)
+        try? handle.close()
+        let channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
+        self.channel = channel
+        let result = result
+        let buffer = Mutex(Data())
+        channel.read(offset: 0, length: Int.max, queue: .global()) { done, chunk, _ in
+            if let chunk, !chunk.isEmpty {
+                buffer.withLock { $0.append(contentsOf: chunk) }
+            }
+            if done {
+                result.resolve(buffer.withLock { $0 })
+                channel.close()
             }
         }
     }
 
-    private static func write(_ data: Data, to handle: FileHandle) {
-        DispatchQueue.global().async {
-            try? handle.write(contentsOf: data)
-            try? handle.close()
+    /// Everything read before end of file or `stop()`.
+    func data() async -> Data {
+        await result.value()
+    }
+
+    func stop() {
+        channel.close(flags: .stop)
+    }
+}
+
+/// Writes `data` to a pipe and closes it, without tying up a thread; `stop()` abandons the write.
+private final class PipeWriter: Sendable {
+    private let channel: DispatchIO
+
+    init(_ handle: FileHandle, data: Data) {
+        let fd = dup(handle.fileDescriptor)
+        try? handle.close()
+        // A child that exits without reading stdin must fail our write, not SIGPIPE us.
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        let channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in close(fd) }
+        self.channel = channel
+        let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+        channel.write(offset: 0, data: bytes, queue: .global()) { done, _, _ in
+            if done { channel.close() }
         }
+    }
+
+    func stop() {
+        channel.close(flags: .stop)
     }
 }
 
@@ -120,7 +168,7 @@ private final class LineProcess: SpawnedProcess {
 private final class Child: @unchecked Sendable {
     private let process = Process()
     private let command: Command
-    private let exit = ExitStatus()
+    private let exit = Promise<Int32>()
 
     /// `stdin`, `stdout` and `stderr` are each a `Pipe` or a `FileHandle`.
     init(_ command: Command, stdin: Any, stdout: Any, stderr: Any) {
@@ -160,35 +208,37 @@ private final class Child: @unchecked Sendable {
     }
 
     func waitForExit() async -> Int32 {
-        await exit.wait()
+        await exit.value()
     }
 }
 
-/// An exit status that can be awaited any number of times, before or after it arrives.
-private final class ExitStatus: Sendable {
+/// A value that arrives once and can be awaited any number of times, before or after it arrives.
+private final class Promise<Value: Sendable>: Sendable {
     private struct State {
-        var status: Int32?
-        var waiters: [CheckedContinuation<Int32, Never>] = []
+        var value: Value?
+        var waiters: [CheckedContinuation<Value, Never>] = []
     }
 
     private let state = Mutex(State())
 
-    func resolve(_ status: Int32) {
-        let waiters = state.withLock { state in
-            state.status = status
+    /// Delivers `value` to every waiter. Only the first call has any effect.
+    func resolve(_ value: Value) {
+        let waiters = state.withLock { state -> [CheckedContinuation<Value, Never>] in
+            guard state.value == nil else { return [] }
+            state.value = value
             defer { state.waiters = [] }
             return state.waiters
         }
-        for waiter in waiters { waiter.resume(returning: status) }
+        for waiter in waiters { waiter.resume(returning: value) }
     }
 
-    func wait() async -> Int32 {
+    func value() async -> Value {
         await withCheckedContinuation { continuation in
-            let status = state.withLock { state in
-                if state.status == nil { state.waiters.append(continuation) }
-                return state.status
+            let value = state.withLock { state in
+                if state.value == nil { state.waiters.append(continuation) }
+                return state.value
             }
-            if let status { continuation.resume(returning: status) }
+            if let value { continuation.resume(returning: value) }
         }
     }
 }
