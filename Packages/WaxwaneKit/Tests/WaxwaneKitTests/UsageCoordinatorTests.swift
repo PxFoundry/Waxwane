@@ -110,6 +110,33 @@ import Testing
         #expect(coordinator.snapshot == .empty)
     }
 
+    @Test func oldestLiveUpdateStaysAtFailingProvidersLastSuccess() async {
+        let clock = ManualClock(Self.now)
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])])
+        let codex = FakeUsageProvider(
+            agent: .codex, results: [.success([account(.codex, "b")]), .failure(WaxwaneError.timeout)])
+        let coordinator = UsageCoordinator(
+            providers: [claude, codex], cache: FakeSnapshotCache(), now: { clock.now() })
+        #expect(coordinator.oldestLiveUpdate == nil)
+
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.oldestLiveUpdate == Self.now)
+
+        clock.advance(by: 60)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.providerErrors[.codex] == .timeout)
+        #expect(coordinator.lastLiveUpdate == Self.now.addingTimeInterval(60))
+        #expect(coordinator.oldestLiveUpdate == Self.now)
+    }
+
+    @Test func oldestLiveUpdateIgnoresProvidersThatNeverSucceeded() async {
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])])
+        let codex = FakeUsageProvider(agent: .codex, results: [.failure(WaxwaneError.timeout)])
+        let coordinator = makeCoordinator([claude, codex])
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.oldestLiveUpdate == Self.now)
+    }
+
     // MARK: Concurrency and ordering
 
     @Test func overlappingRefreshSkipsBusyProvider() async {

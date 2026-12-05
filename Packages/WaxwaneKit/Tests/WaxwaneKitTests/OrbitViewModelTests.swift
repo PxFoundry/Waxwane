@@ -11,13 +11,24 @@ private final class OrbitEventLog: Sendable {
     func append(_ event: String) { recorded.withLock { $0.append(event) } }
 }
 
-private struct LoggingProvider: UsageProvider {
+private final class LoggingProvider: UsageProvider {
     let agent: Agent
     let accounts: [Account]
     let log: OrbitEventLog
+    private let failing = Mutex(false)
+
+    init(agent: Agent, accounts: [Account], log: OrbitEventLog) {
+        self.agent = agent
+        self.accounts = accounts
+        self.log = log
+    }
+
+    /// Makes every later fetch fail.
+    func startFailing() { failing.withLock { $0 = true } }
 
     func accounts(detail: FetchDetail) async throws -> [Account] {
         log.append("refresh(\(detail))")
+        if failing.withLock({ $0 }) { throw WaxwaneError.timeout }
         return accounts
     }
 }
@@ -56,6 +67,7 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         let coordinator: UsageCoordinator
         let autoSwitch: AutoSwitchHost
         let log: OrbitEventLog
+        let codexProvider: LoggingProvider
         let clock: ManualClock
         let settings: () -> WaxwaneSettings
         let saves: () -> [WaxwaneSettings]
@@ -70,9 +82,10 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         let clock = ManualClock()
         let log = OrbitEventLog()
         let accounts = accounts ?? PreviewFixtures.snapshot(now: clock.now()).accounts
+        let codexProvider = LoggingProvider(agent: .codex, accounts: accounts.filter { $0.agent == .codex }, log: log)
         let coordinator = UsageCoordinator(
             providers: [LoggingProvider(agent: .claudeCode, accounts: accounts.filter { $0.agent == .claudeCode }, log: log),
-                        LoggingProvider(agent: .codex, accounts: accounts.filter { $0.agent == .codex }, log: log)],
+                        codexProvider],
             cache: FakeSnapshotCache(),
             now: { clock.now() })
         await coordinator.refresh(detail: .background)
@@ -95,7 +108,8 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
             updateAvailable: { nil },
             now: { clock.now() })
         return Harness(
-            model: model, coordinator: coordinator, autoSwitch: autoSwitch, log: log, clock: clock,
+            model: model, coordinator: coordinator, autoSwitch: autoSwitch, log: log,
+            codexProvider: codexProvider, clock: clock,
             settings: { store.settings }, saves: { store.saves })
     }
 
@@ -201,6 +215,36 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(h.model.hero?.ringCaption == "5h left")
         h.model.toggleDisplayMode()
         #expect(h.saves().map(\.displayMode) == [.remaining, .used])
+    }
+
+    @Test func missingClaudeSwapWinsOverUnknownAccount() async {
+        let h = await makeHarness(accounts: [], actions: false)
+        let gone = AccountID.claude(number: 9, email: "gone@example.com")
+        await h.model.switchTo(gone)
+        #expect(h.model.actionError == "claude-swap isn't set up")
+        await h.model.remove(gone)
+        #expect(h.model.actionError == "claude-swap isn't set up")
+        await h.model.toggleDisabled(gone)
+        #expect(h.model.actionError == "claude-swap isn't set up")
+        await h.model.setAlias(gone, "New")
+        #expect(h.model.actionError == "claude-swap isn't set up")
+        await h.model.setAlias(gone, "-x")
+        #expect(h.model.actionError == "claude-swap isn't set up")
+        #expect(actionEvents(h).isEmpty)
+    }
+
+    @Test func footerGoesStaleWhileOneProviderKeepsFailing() async {
+        let h = await makeHarness()
+        h.codexProvider.startFailing()
+        for _ in 0..<4 {
+            h.clock.advance(by: 5 * 60)
+            await h.coordinator.refresh(detail: .background)
+        }
+        // Claude refreshed just now, but Codex last succeeded 20 minutes ago.
+        #expect(h.coordinator.lastLiveUpdate == h.clock.now())
+        #expect(h.model.footer.isStale)
+        #expect(h.model.footer.updatedText == "Updated 20m ago · stale")
+        #expect(h.model.menuBar.attention)
     }
 
     @Test func menuBarAttentionWhenStoppedOrStale() async {

@@ -64,7 +64,7 @@ public final class OrbitViewModel {
     public var footer: FooterModel {
         let settings = settings()
         return FooterModel.make(
-            lastLiveUpdate: coordinator.lastLiveUpdate,
+            lastLiveUpdate: coordinator.oldestLiveUpdate,
             isCached: coordinator.isShowingCachedSnapshot,
             interval: settings.refreshInterval,
             display: settings.displayMode,
@@ -109,11 +109,8 @@ public final class OrbitViewModel {
     public func setAlias(_ id: AccountID, _ alias: String?) async {
         let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
         let alias = trimmed?.isEmpty == false ? trimmed : nil
-        if alias?.hasPrefix("-") == true {
-            actionError = "Aliases can't start with “-”"
-            return
-        }
-        await perform(on: id) { try await $0.setAlias(number: $1, alias: alias) }
+        let refusal = alias?.hasPrefix("-") == true ? "Aliases can't start with “-”" : nil
+        await perform(on: id, refusal: refusal) { try await $0.setAlias(number: $1, alias: alias) }
     }
 
     public func toggleDisabled(_ id: AccountID) async {
@@ -131,9 +128,19 @@ public final class OrbitViewModel {
     }
 
     /// Runs an action on the claude-swap account `id`, then refreshes in full.
+    /// A missing claude-swap is reported first, before a `refusal` or an unknown account, since
+    /// without it the snapshot has no Claude accounts at all.
     private func perform(
-        on id: AccountID, _ action: (any ClaudeAccountActions, Int) async throws -> Void
+        on id: AccountID, refusal: String? = nil, _ action: (any ClaudeAccountActions, Int) async throws -> Void
     ) async {
+        guard actions != nil else {
+            actionError = "claude-swap isn't set up"
+            return
+        }
+        if let refusal {
+            actionError = refusal
+            return
+        }
         guard let number = accounts.first(where: { $0.id == id && $0.agent == .claudeCode })?.claudeNumber else {
             actionError = "That account isn't managed by claude-swap"
             return

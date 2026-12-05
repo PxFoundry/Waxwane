@@ -8,7 +8,14 @@ public final class UsageCoordinator {
     public private(set) var snapshot: Snapshot = .empty
     public private(set) var isShowingCachedSnapshot = false
     public private(set) var providerErrors: [Agent: WaxwaneError] = [:]
+    /// When any provider last succeeded.
     public private(set) var lastLiveUpdate: Date?
+    /// When each provider last succeeded; a provider that never has is absent.
+    private var liveUpdates: [Agent: Date] = [:]
+
+    /// The age of the data on show: the earliest of each provider's last success, counting only
+    /// providers that have succeeded at least once.
+    public var oldestLiveUpdate: Date? { liveUpdates.values.min() }
 
     private let providers: [any UsageProvider]
     private let cache: any SnapshotCaching
@@ -31,7 +38,7 @@ public final class UsageCoordinator {
 
     /// Shows the cached snapshot, unless live data has already arrived.
     public func loadCached() async {
-        guard let cached = await cache.load(), lastLiveUpdate == nil else { return }
+        guard let cached = await cache.load(), liveUpdates.isEmpty else { return }
         snapshot = cached
         isShowingCachedSnapshot = true
     }
@@ -114,6 +121,7 @@ public final class UsageCoordinator {
             providerErrors[agent] = nil
             isShowingCachedSnapshot = false
             lastLiveUpdate = takenAt
+            liveUpdates[agent] = takenAt
             return true
         case .failure(let error):
             // A fetch cut short by `stop()` says nothing about the provider's health.
