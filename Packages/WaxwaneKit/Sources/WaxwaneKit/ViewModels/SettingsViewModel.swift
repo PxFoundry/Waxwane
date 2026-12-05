@@ -53,37 +53,54 @@ public final class SettingsViewModel {
 
     // MARK: Settings
 
-    /// Changes a setting that needs no further action than saving.
-    public func update(_ change: (inout WaxwaneSettings) -> Void) async {
+    /// Saves `new`, then applies what changed: the refresh interval, auto-switch and Start at login.
+    /// If the login item can't be changed, that setting goes back to what it was.
+    public func update(_ new: WaxwaneSettings) async {
         errorMessage = nil
-        change(&settings)
+        let old = settings
+        settings = new
         await save()
-    }
-
-    public func setRefreshInterval(_ interval: RefreshInterval) async {
-        await update { $0.refreshInterval = interval }
-        coordinator.setInterval(interval)
-    }
-
-    public func setAutoSwitchEnabled(_ on: Bool) async {
-        await update { $0.autoSwitchEnabled = on }
-        autoSwitch.setEnabled(on)
-    }
-
-    /// If the login item can't be changed, the setting goes back to what it was.
-    public func setStartAtLogin(_ on: Bool) async {
-        let previous = settings.startAtLogin
-        await update { $0.startAtLogin = on }
-        do {
-            try loginItem.setEnabled(on)
-        } catch {
-            settings.startAtLogin = previous
-            await save()
-            errorMessage = userMessage(for: error)
+        if new.refreshInterval != old.refreshInterval {
+            coordinator.setInterval(new.refreshInterval)
+        }
+        if new.autoSwitchEnabled != old.autoSwitchEnabled {
+            autoSwitch.setEnabled(new.autoSwitchEnabled)
+        }
+        if new.startAtLogin != old.startAtLogin {
+            do {
+                try loginItem.setEnabled(new.startAtLogin)
+            } catch {
+                settings.startAtLogin = old.startAtLogin
+                await save()
+                errorMessage = userMessage(for: error)
+            }
         }
     }
 
+    public func setRefreshInterval(_ interval: RefreshInterval) async {
+        var new = settings
+        new.refreshInterval = interval
+        await update(new)
+    }
+
+    public func setAutoSwitchEnabled(_ on: Bool) async {
+        var new = settings
+        new.autoSwitchEnabled = on
+        await update(new)
+    }
+
+    public func setStartAtLogin(_ on: Bool) async {
+        var new = settings
+        new.startAtLogin = on
+        await update(new)
+    }
+
+    /// `ClaudeSwapStatusViewModel` owns the update-check fields, so they're read from the store
+    /// rather than written from this copy.
     private func save() async {
+        let stored = await store.load()
+        settings.lastUpdateCheck = stored.lastUpdateCheck
+        settings.latestClaudeSwapVersion = stored.latestClaudeSwapVersion
         do {
             try await store.save(settings)
         } catch {

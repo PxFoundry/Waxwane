@@ -132,6 +132,36 @@ private let secondaryLegacyOff = "Menu bar service is not installed."
         #expect(h.model.errorMessage == "denied")
     }
 
+    @Test func settingsSaveKeepsUpdateCheckFields() async {
+        let h = makeSettings()
+        let status = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(
+                runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
+                locator: FakeLocator(), http: FakeHTTP(#"{"info":{"version":"1.3.0"}}"#)),
+            settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
+        await status.refresh(force: true)
+        await h.model.setRefreshInterval(.thirty)
+        let saved = await h.store.load()
+        #expect(saved.refreshInterval == .thirty)
+        #expect(saved.latestClaudeSwapVersion == "1.3.0")
+        #expect(saved.lastUpdateCheck == Date(timeIntervalSince1970: 1_796_000_000))
+        #expect(h.model.settings.latestClaudeSwapVersion == "1.3.0")
+    }
+
+    @Test func wholeSettingsUpdateSavesAndApplies() async {
+        let h = makeSettings()
+        var new = h.model.settings
+        new.autoSwitchEnabled = true
+        new.startAtLogin = false
+        new.displayMode = .remaining
+        await h.model.update(new)
+        let saved = await h.store.load()
+        #expect(saved.displayMode == .remaining)
+        #expect(saved.autoSwitchEnabled)
+        #expect(h.loginItem.calls == [false])
+        #expect(h.autoSwitch.state == .starting || h.autoSwitch.state == .running)
+    }
+
     @Test func startAtLoginSuccessSaves() async {
         let h = makeSettings()
         await h.model.setStartAtLogin(false)
