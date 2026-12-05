@@ -83,6 +83,9 @@ import Testing
         let snapshot = PreviewFixtures.snapshot(now: now)
         let personal = try #require(OrbitLayout.split(snapshot.accounts).hero)
         let h = hero(personal)
+        #expect(h.id == .claude(number: 1, email: "personal@example.com"))
+        #expect(h.agent == .claudeCode)
+        #expect(!h.isDisabled)
         #expect(h.agentTitle == "Claude Code")
         #expect(h.glyph == "✳")
         #expect(h.name == "Personal")
@@ -111,6 +114,16 @@ import Testing
         #expect(h.weeklyText == "38%")
         #expect(h.weeklyFraction == 0.38)
         #expect(h.weeklyCaption == "Weekly left")
+    }
+
+    @Test func heroCarriesIdentityForItsMenu() {
+        let paused = hero(claude(3, active: true, disabled: true))
+        #expect(paused.id == AccountID(rawValue: "claude:3:Claude"))
+        #expect(paused.isDisabled)
+
+        let main = hero(codex(.codexMain))
+        #expect(main.agent == .codex)
+        #expect(!main.isDisabled)
     }
 
     @Test func heroWeeklyResetLine() {

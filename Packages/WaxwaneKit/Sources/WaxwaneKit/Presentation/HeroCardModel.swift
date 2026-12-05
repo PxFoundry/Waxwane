@@ -3,10 +3,13 @@ import Foundation
 /// The Orbit panel's large card for the hero account.
 public struct HeroCardModel: Equatable, Sendable {
     // Identity
+    public var id: AccountID
+    public var agent: Agent
     public var agentTitle: String
     public var glyph: String
     public var name: String
     public var isActive: Bool
+    public var isDisabled: Bool
 
     // 5-hour window; the text fields are nil when there's no reading.
     public var ringFraction: Double
@@ -76,10 +79,13 @@ public struct HeroCardModel: Equatable, Sendable {
         }
 
         return HeroCardModel(
+            id: a.id,
+            agent: a.agent,
             agentTitle: a.agent.displayName,
             glyph: a.agent.glyph,
             name: a.displayName,
             isActive: a.isActive,
+            isDisabled: a.isDisabled,
             ringFraction: fraction(fiveHour),
             ringText: shown(fiveHour).map(formatter.percent),
             ringCaption: display == .used ? "5h used" : "5h left",
