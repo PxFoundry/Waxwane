@@ -152,4 +152,80 @@ import Testing
         let directory = try #require(await store.directory(for: listed))
         #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
     }
+
+    // MARK: Follow-up A1–A3
+
+    private func listedFiles(_ root: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false)).sorted()
+    }
+
+    /// A list that can't be read is moved aside before the first save, so its contents survive.
+    @Test func unreadableListIsMovedAsideBeforeSaving() async throws {
+        let root = try makeRoot()
+        try Data("not json".utf8).write(to: root.appending(path: "codex-accounts.json"))
+
+        let store = CodexHomeStore(root: root)
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: "New")
+
+        let corrupt = try listedFiles(root).filter { $0.hasPrefix("codex-accounts.json.corrupt-") }
+        #expect(corrupt.count == 1)
+        let aside = try Data(contentsOf: root.appending(path: try #require(corrupt.first)))
+        #expect(aside == Data("not json".utf8))
+        #expect(await CodexHomeStore(root: root).homes().map(\.id) == ["main", home.id])
+    }
+
+    /// Homes listed only in a list that couldn't be read look uncommitted on the next launch; they
+    /// must not be swept while the set-aside list exists.
+    @Test func sweepKeepsHomesWhileAListIsSetAside() async throws {
+        let root = try makeRoot()
+        let earlier = CodexHomeStore(root: root)
+        let listed = try await earlier.createPendingHome()
+        try await earlier.commit(listed, displayName: "Work")
+        try Data("not json".utf8).write(to: root.appending(path: "codex-accounts.json"))
+
+        let damaged = CodexHomeStore(root: root)
+        let added = try await damaged.createPendingHome()
+        try await damaged.commit(added, displayName: "New")
+
+        let relaunched = CodexHomeStore(root: root)
+        #expect(try await relaunched.sweepUncommittedHomes().isEmpty)
+        let directory = root.appending(path: "codex-homes").appending(path: listed.id)
+        #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
+    }
+
+    /// A hand-edited list can hold any id; remove must never resolve one to a path outside a home.
+    @Test func removeRefusesNonUUIDListedIDs() async throws {
+        let root = try makeRoot()
+        let homes = root.appending(path: "codex-homes")
+        try FileManager.default.createDirectory(at: homes, withIntermediateDirectories: true)
+        try Data(#"[{"id":"..","isMain":false},{"id":"","isMain":false}]"#.utf8)
+            .write(to: root.appending(path: "codex-accounts.json"))
+
+        let store = CodexHomeStore(root: root)
+        try await store.remove(id: "..")
+        try await store.remove(id: "")
+
+        #expect(FileManager.default.fileExists(atPath: homes.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "codex-accounts.json").path(percentEncoded: false)))
+    }
+
+    /// The list is saved before the directory goes, so a failed save leaves the home intact; a
+    /// directory left by a crash after the save is unlisted, and the launch sweep removes it.
+    @Test func removeKeepsTheDirectoryWhenTheListCantBeSaved() async throws {
+        let root = try makeRoot()
+        let store = CodexHomeStore(root: root)
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: "Work")
+        let directory = try #require(await store.directory(for: home))
+        // A non-empty directory where the list goes makes the save fail, whoever runs the test.
+        let list = root.appending(path: "codex-accounts.json")
+        try FileManager.default.removeItem(at: list)
+        try FileManager.default.createDirectory(at: list.appending(path: "blocker"), withIntermediateDirectories: true)
+
+        await #expect(throws: (any Error).self) { try await store.remove(id: home.id) }
+
+        #expect(FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)))
+        #expect(await store.homes().map(\.id) == ["main", home.id])
+    }
 }
