@@ -19,6 +19,7 @@ final class ScriptedProcess: SpawnedProcess {
     private struct State {
         var written: [String] = []
         var terminated = false
+        var writeError: (any Error)?
     }
 
     init(
@@ -43,7 +44,18 @@ final class ScriptedProcess: SpawnedProcess {
 
     var terminated: Bool { state.withLock { $0.terminated } }
 
+    /// Makes every later write throw `error`, as writing to a child that closed its stdin does.
+    func failWrites(with error: any Error) {
+        state.withLock { $0.writeError = error }
+    }
+
+    /// Prints `line` to stdout unprompted, such as a response that arrives late.
+    func emit(_ line: String) {
+        output.yield(line)
+    }
+
     func writeLine(_ line: String) throws {
+        if let error = state.withLock({ $0.writeError }) { throw error }
         state.withLock { $0.written.append(line) }
         guard
             let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],

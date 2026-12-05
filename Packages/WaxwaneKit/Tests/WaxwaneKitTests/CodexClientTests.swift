@@ -94,12 +94,25 @@ import Testing
         await client.close()
     }
 
-    @Test func callTimesOutAndTerminates() async throws {
+    /// A timed-out call fails alone: other calls keep waiting, and the caller's `close()` stops the child.
+    @Test func timeoutFailsOnlyTheTimedOutCall() async throws {
         let process = ScriptedProcess()
-        let (client, _) = try await connect(process, timeout: .milliseconds(200))
-        await #expect(throws: WaxwaneError.timeout) {
-            let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        let (client, _) = try await connect(process, timeout: .milliseconds(600))
+        let slow = Task {
+            let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
         }
+        try await Task.sleep(for: .milliseconds(300))
+        let later = Task {
+            let read: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+            return read
+        }
+        await #expect(throws: WaxwaneError.timeout) { try await slow.value }
+        #expect(!process.terminated)
+
+        let laterID = try #require(process.writtenMessages.last?["id"] as? Int)
+        process.emit(ScriptedProcess.result(id: laterID, Self.accountJSON))
+        #expect(try await later.value.account?.email == "main@example.com")
+        await client.close()
         #expect(process.terminated)
     }
 
@@ -140,11 +153,113 @@ import Testing
         let process = ScriptedProcess()
         let (client, _) = try await connect(process)
         process.simulateExit()
-        // Give the reader a moment to observe the end of output.
-        try await Task.sleep(for: .milliseconds(50))
+        // The client terminates the child once it sees the end of its output.
+        while !process.terminated { await Task.yield() }
+        let written = process.writtenLines.count
+
+        let start = ContinuousClock.now
         await #expect(throws: WaxwaneError.rpc(code: -1, message: "codex app-server exited")) {
             let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
         }
+        #expect(ContinuousClock.now - start < .seconds(1))
+        #expect(process.writtenLines.count == written)
+    }
+
+    /// A failed write is reported as a `WaxwaneError`, and the connection is shut down.
+    @Test func writeFailureShutsDown() async throws {
+        let process = ScriptedProcess()
+        let (client, _) = try await connect(process)
+        process.failWrites(with: NSError(domain: NSPOSIXErrorDomain, code: Int(EPIPE)))
+
+        await #expect(throws: WaxwaneError.self) {
+            let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        }
+        #expect(process.terminated)
+        await #expect(throws: WaxwaneError.self) {
+            let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        }
+        await client.close()
+    }
+
+    @Test func handshakeWriteFailureIsAWaxwaneError() async throws {
+        let process = ScriptedProcess()
+        process.failWrites(with: NSError(domain: NSPOSIXErrorDomain, code: Int(EPIPE)))
+        await #expect(throws: WaxwaneError.self) { _ = try await connect(process) }
+        #expect(process.terminated)
+    }
+
+    @Test func decodingErrorKeepsItsDetail() async throws {
+        let process = ScriptedProcess { _, id in [ScriptedProcess.result(id: id, #"{"account":{"email":5}}"#)] }
+        let (client, _) = try await connect(process)
+        let error = await #expect(throws: WaxwaneError.self) {
+            let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        }
+        await client.close()
+        guard case .decoding(let detail)? = error else {
+            Issue.record("Expected a decoding error, got \(String(describing: error))")
+            return
+        }
+        #expect(detail.hasPrefix("codex account/read: "))
+        #expect(detail.contains("email"))
+    }
+
+    /// An error the server can't tie to a request carries `"id": null`; it fails the calls waiting.
+    @Test func errorWithNullIDFailsPendingCalls() async throws {
+        let process = ScriptedProcess { _, _ in
+            [#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#]
+        }
+        let (client, _) = try await connect(process, timeout: .seconds(2))
+        await #expect(throws: WaxwaneError.rpc(code: -32700, message: "Parse error")) {
+            let _: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        }
+        await client.close()
+    }
+
+    /// Cancelling the task making a call fails that call at once; the connection stays usable.
+    @Test func cancellingACallFailsIt() async throws {
+        let process = ScriptedProcess { method, id in
+            method == "account/read" ? [ScriptedProcess.result(id: id, Self.accountJSON)] : []
+        }
+        let (client, _) = try await connect(process)
+        let written = process.writtenLines.count
+        let call = Task {
+            let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
+        }
+        while process.writtenLines.count == written { await Task.yield() }
+
+        let start = ContinuousClock.now
+        call.cancel()
+        await #expect(throws: CancellationError.self) { try await call.value }
+        #expect(ContinuousClock.now - start < .seconds(1))
+
+        let read: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+        #expect(read.account?.email == "main@example.com")
+        await client.close()
+    }
+
+    @Test func callInACancelledTaskFailsWithoutWaiting() async throws {
+        let process = ScriptedProcess()
+        let (client, _) = try await connect(process)
+        let call = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
+        }
+        await #expect(throws: CancellationError.self) { try await call.value }
+        await client.close()
+    }
+
+    /// A finished call's timer is cancelled, so nothing holds the client until the timeout would have passed.
+    @Test func successfulCallCancelsItsTimer() async throws {
+        let process = ScriptedProcess { _, id in [ScriptedProcess.result(id: id, Self.accountJSON)] }
+        var client: CodexAppServerClient? = try await connect(process, timeout: .seconds(60)).0
+        let _: CodexAccountRead = try #require(try await client?.call("account/read", params: EmptyParams()))
+        await client?.close()
+        weak let released = client
+        client = nil
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while released != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(released == nil)
     }
 
     @Test func closeTerminates() async throws {

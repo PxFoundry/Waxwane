@@ -8,8 +8,12 @@ public protocol CodexRPC: Sendable {
 
 /// Talks JSON-RPC to a `codex app-server` child over its stdin and stdout, one message per line.
 ///
-/// Responses are matched to requests by `id`; notifications and server requests are ignored.
-/// The child is terminated by `close()`, by a call that times out, and when `connect` fails.
+/// Responses are matched to requests by `id`; notifications and server requests are ignored. An error
+/// response with a null `id` fails every call waiting, since the server couldn't say which it answers.
+///
+/// The child is terminated by `close()`, when a write to it fails, and when `connect` fails. A call
+/// that times out or whose task is cancelled fails alone; the caller then closes the client as usual.
+/// Every error a call throws is a `WaxwaneError`, except `CancellationError`.
 public actor CodexAppServerClient: CodexRPC {
     private static let exitedError = WaxwaneError.rpc(code: -1, message: "codex app-server exited")
 
@@ -70,13 +74,18 @@ public actor CodexAppServerClient: CodexRPC {
         let id = nextID
         nextID += 1
         let line = try Self.encode(Request(id: id, method: method, params: params))
-        let data = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
-            send(line, id: id, continuation: continuation)
+        let data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
+                send(line, id: id, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
         }
         do {
             return try JSONDecoder().decode(Response<R>.self, from: data).result
         } catch {
-            throw WaxwaneError.decoding("codex \(method): \(error.localizedDescription)")
+            // The full description names the field that didn't decode.
+            throw WaxwaneError.decoding("codex \(method): \(error)")
         }
     }
 
@@ -92,6 +101,11 @@ public actor CodexAppServerClient: CodexRPC {
             continuation.resume(throwing: finished)
             return
         }
+        // A cancellation that came before the call was registered had nothing to cancel.
+        if Task.isCancelled {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
         let timeout = timeout
         let timer = Task {
             guard (try? await Task.sleep(for: timeout)) != nil else { return }
@@ -101,13 +115,25 @@ public actor CodexAppServerClient: CodexRPC {
         do {
             try process.writeLine(line)
         } catch {
-            resume(id, with: .failure(error))
+            shutDown(failingWith: Self.writeFailure(error))
         }
     }
 
     private func notify(_ method: String) throws {
         if let finished { throw finished }
-        try process.writeLine(Self.encode(Notification(method: method)))
+        let line = try Self.encode(Notification(method: method))
+        do {
+            try process.writeLine(line)
+        } catch {
+            let failure = Self.writeFailure(error)
+            shutDown(failingWith: failure)
+            throw failure
+        }
+    }
+
+    /// A child that can't be written to is no use, so its connection is shut down with this error.
+    private static func writeFailure(_ error: any Error) -> WaxwaneError {
+        error as? WaxwaneError ?? .commandFailed(command: "codex app-server", message: error.localizedDescription)
     }
 
     private func startReading() {
@@ -123,22 +149,26 @@ public actor CodexAppServerClient: CodexRPC {
     private func receive(_ line: String) {
         let data = Data(line.utf8)
         // Messages with a `method` are notifications or requests from the server, not responses.
-        guard
-            let header = try? JSONDecoder().decode(Header.self, from: data),
-            header.method == nil,
-            let id = header.id
-        else { return }
-        if let error = header.error {
-            resume(id, with: .failure(WaxwaneError.rpc(code: error.code, message: error.message ?? "")))
-        } else {
+        guard let header = try? JSONDecoder().decode(Header.self, from: data), header.method == nil else { return }
+        let failure = header.error.map { WaxwaneError.rpc(code: $0.code, message: $0.message ?? "") }
+        switch (header.id, failure) {
+        case (let id?, let failure?):
+            resume(id, with: .failure(failure))
+        case (let id?, nil):
             resume(id, with: .success(data))
+        case (nil, let failure?):
+            for id in pending.keys { resume(id, with: .failure(failure)) }
+        case (nil, nil):
+            return
         }
     }
 
     private func timeOut(_ id: Int) {
-        guard pending[id] != nil else { return }
         resume(id, with: .failure(WaxwaneError.timeout))
-        shutDown(failingWith: Self.exitedError)
+    }
+
+    private func cancel(_ id: Int) {
+        resume(id, with: .failure(CancellationError()))
     }
 
     /// Terminates the child and fails every outstanding call. Safe to call more than once.
