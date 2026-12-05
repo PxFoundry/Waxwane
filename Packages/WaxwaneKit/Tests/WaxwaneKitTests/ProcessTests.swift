@@ -195,19 +195,3 @@ import Testing
         #expect(locator.childEnvironment["HOME"] == "/Users/test")
     }
 }
-
-final class FakeRunner: ProcessRunning {
-    private let handler: @Sendable (Command) -> ProcessResult
-    private let recorded = Mutex<[Command]>([])
-
-    init(_ handler: @escaping @Sendable (Command) -> ProcessResult) {
-        self.handler = handler
-    }
-
-    var commands: [Command] { recorded.withLock { $0 } }
-
-    func run(_ command: Command) async throws -> ProcessResult {
-        recorded.withLock { $0.append(command) }
-        return handler(command)
-    }
-}

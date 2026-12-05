@@ -1,0 +1,61 @@
+{
+ "schemaVersion": 1,
+ "activeAccountNumber": 1,
+ "accounts": [
+  {
+   "number": 1,
+   "email": "u1@example.com",
+   "active": true,
+   "usageStatus": "ok"
+  },
+  {
+   "number": 2,
+   "email": "u2@example.com",
+   "active": false,
+   "usageStatus": "token_expired"
+  },
+  {
+   "number": 3,
+   "email": "u3@example.com",
+   "active": false,
+   "usageStatus": "api_key"
+  },
+  {
+   "number": 4,
+   "email": "u4@example.com",
+   "active": false,
+   "usageStatus": "keychain_unavailable"
+  },
+  {
+   "number": 5,
+   "email": "u5@example.com",
+   "active": false,
+   "usageStatus": "relogin_required"
+  },
+  {
+   "number": 6,
+   "email": "u6@example.com",
+   "active": false,
+   "usageStatus": "foreign_credential"
+  },
+  {
+   "number": 7,
+   "email": "u7@example.com",
+   "active": false,
+   "usageStatus": "no_credentials"
+  },
+  {
+   "number": 8,
+   "email": "u8@example.com",
+   "active": false,
+   "usageStatus": "unavailable",
+   "usageError": "boom"
+  },
+  {
+   "number": 9,
+   "email": "u9@example.com",
+   "active": false,
+   "usageStatus": "something_new"
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+{"schemaVersion":1,"activeAccountNumber":1,"accounts":[
+ {"number":1,"email":"personal@example.com","organizationName":"","organizationUuid":"","isOrganization":false,"active":true,"usageStatus":"ok","alias":"Personal",
+  "usage":{"fiveHour":{"pct":38.0,"resetsAt":"2026-12-05T15:30:00+00:00","countdown":"2h 14m","clock":"15:30"},
+           "sevenDay":{"pct":62.0,"resetsAt":"2026-12-07T09:00:00+00:00","countdown":"1d 20h","clock":"Dec 7 09:00","aheadOfPace":false},
+           "scoped":[{"name":"Fable","pct":12.0,"resetsAt":"2026-12-07T09:00:00+00:00"}],
+           "spend":{"used":6.0,"limit":50.0,"pct":12.0,"currency":"USD"}},
+  "plan":{"label":"Max","expired":false},"usageFetchedAt":"2026-12-05T12:15:50Z","usageAgeSeconds":10.0,"someFutureField":true},
+ {"number":2,"email":"work@example.com","organizationName":"Acme","organizationUuid":"u","isOrganization":true,"active":false,"disabled":true,"usageStatus":"unavailable","usage":null,
+  "lastGoodUsage":{"fiveHour":{"pct":16.0,"resetsAt":"2026-12-05T13:58:00+00:00"},"sevenDay":{"pct":33.0,"resetsAt":"2026-12-09T00:00:00+00:00"}},
+  "lastGoodFetchedAt":"2026-12-05T11:00:00Z","usageError":"rate limited"}]}
