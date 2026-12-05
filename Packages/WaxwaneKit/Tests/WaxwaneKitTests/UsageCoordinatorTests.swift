@@ -116,11 +116,16 @@ import Testing
         let gate = FetchGate()
         let claudeAccount = account(.claudeCode, "slow")
         let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([claudeAccount])], gate: gate)
-        let codex = FakeUsageProvider(agent: .codex, results: [.success([account(.codex, "fast")])])
+        let codexAccount = account(.codex, "fast")
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([codexAccount])])
         let coordinator = makeCoordinator([claude, codex])
 
         let first = Task { await coordinator.refresh(detail: .background) }
         await gate.arrivals.wait(for: 1)
+        // Codex leaves the in-flight set when its result is applied, so wait for that too.
+        for await accounts in Observations({ coordinator.snapshot.accounts }) where accounts.contains(codexAccount) {
+            break
+        }
         await coordinator.refresh(detail: .background)
         #expect(await claude.callCount == 1)
         #expect(await codex.callCount == 2)
@@ -166,5 +171,27 @@ import Testing
         await sleeper.cancellations.wait(for: 2)
         #expect(await claude.callCount == 2)
         #expect(sleeper.sleeps.count == 2)
+    }
+
+    @Test func intervalChangeLetsInFlightRefreshFinishThenRefreshesAgain() async {
+        let gate = FetchGate()
+        let claudeAccount = account(.claudeCode, "one")
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([claudeAccount])], gate: gate)
+        let sleeper = FakeSleeper()
+        let coordinator = makeCoordinator([claude], sleeper: sleeper)
+
+        coordinator.start(interval: .thirty)
+        await gate.arrivals.wait(for: 1)
+        coordinator.setInterval(.fiveMinutes)
+        gate.open()
+
+        await sleeper.sleeps.wait(for: 1)
+        #expect(sleeper.durations == [.seconds(300)])
+        #expect(await claude.callCount == 2)
+        #expect(coordinator.snapshot.accounts == [claudeAccount])
+        #expect(coordinator.providerErrors.isEmpty)
+
+        coordinator.stop()
+        await sleeper.cancellations.wait(for: 1)
     }
 }

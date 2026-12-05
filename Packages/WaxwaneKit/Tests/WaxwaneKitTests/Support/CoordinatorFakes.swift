@@ -84,7 +84,11 @@ actor FakeUsageProvider: UsageProvider {
     func accounts(detail: FetchDetail) async throws -> [Account] {
         details.append(detail)
         let result = results.count > 1 ? results.removeFirst() : results.first ?? .success([])
-        if let gate { await gate.pass() }
+        if let gate {
+            await gate.pass()
+            // Like `ProcessRunner`, a fetch cancelled while running fails rather than returning.
+            try Task.checkCancellation()
+        }
         return try result.get()
     }
 }

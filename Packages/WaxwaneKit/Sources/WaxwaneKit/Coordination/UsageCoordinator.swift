@@ -63,17 +63,24 @@ public final class UsageCoordinator {
     }
 
     /// Refreshes in the background now and then every `interval`, replacing any running loop.
+    ///
+    /// A refresh the replaced loop has in flight finishes rather than being cancelled, and this
+    /// loop's first refresh waits for it, so that refresh isn't skipped as busy.
     public func start(interval: RefreshInterval) {
-        loop?.cancel()
+        let previous = loop
+        previous?.cancel()
         let sleep = self.sleep
         loop = Task { [weak self] in
+            await previous?.value
             while !Task.isCancelled {
                 // Scoped so the loop holds the coordinator only while refreshing, never while sleeping.
                 do {
                     guard let self else { return }
-                    await self.refresh(detail: .background)
+                    // Unstructured, so cancelling the loop interrupts only its sleep, never a refresh.
+                    await Task { await self.refresh(detail: .background) }.value
                 }
                 do {
+                    try Task.checkCancellation()
                     try await sleep(.seconds(interval.rawValue))
                 } catch {
                     return
