@@ -44,8 +44,10 @@ public final class AutoSwitchHost {
     /// Ends once the child most recently terminated by `halt()` has exited. A new child is only
     /// spawned after this, so two `cswap auto` engines never run at once.
     @ObservationIgnored private var lastHaltedChildExit: Task<Void, Never>?
-    /// The child `lastHaltedChildExit` waits for.
+    /// The child `lastHaltedChildExit` waits for, until its exit has been seen.
     @ObservationIgnored private var lastHaltedChild: (any SpawnedProcess)?
+    /// Counts halted children, so a halted child's exit forgets that child only, not a later one.
+    @ObservationIgnored private var haltedChildren = 0
     /// Ends once every supervisor `halt()` has given up, and each halted child has exited.
     @ObservationIgnored private var retiredWork: Task<Void, Never>?
     /// The one-time `reapOrphans`, which every spawn waits for.
@@ -138,9 +140,12 @@ public final class AutoSwitchHost {
             // Unstructured, so cancelling a supervisor that waits on it doesn't cut the wait short.
             // While this child is exiting no other child exists, so there's never an earlier exit to wait for.
             let pidFile = pidFile
-            childExit = Task {
+            haltedChildren += 1
+            let halted = haltedChildren
+            childExit = Task { [weak self] in
                 _ = await child.waitForExit()
                 pidFile?.clear(child.processIdentifier)
+                if let self, self.haltedChildren == halted { self.lastHaltedChild = nil }
             }
             lastHaltedChildExit = childExit
             lastHaltedChild = child
@@ -180,6 +185,9 @@ public final class AutoSwitchHost {
             pidFile?.clear(pid)
         }
     }
+
+    /// Whether a child terminated by a halt is still remembered as exiting.
+    var remembersAHaltedChild: Bool { lastHaltedChild != nil }
 
     /// Returns once every supervisor given up so far has finished and every halted child has exited.
     /// Tests use it to check that nothing more happens after a halt.

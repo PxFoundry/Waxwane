@@ -485,6 +485,19 @@ import Testing
         #expect(h.pidFile.read() == nil)
     }
 
+    /// A halted child is forgotten once its exit has been seen, so the host doesn't keep it.
+    @Test func haltedChildIsForgottenOnceItHasExited() async {
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        h.host.setEnabled(false)
+        #expect(h.host.remembersAHaltedChild)
+
+        h.spawner.processes[0].exit(FakeAutoProcess.terminatedStatus)
+        await h.host.waitForRetiredSupervisors()
+        #expect(!h.host.remembersAHaltedChild)
+    }
+
     /// A child that doesn't exit in time keeps its record, for the next launch to deal with.
     @Test func shutDownForTerminationKeepsTheRecordOfAChildStillRunning() async {
         let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })
