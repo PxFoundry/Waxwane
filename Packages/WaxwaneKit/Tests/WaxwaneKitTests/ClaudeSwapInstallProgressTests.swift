@@ -35,7 +35,7 @@ private final class InstallScript: ProcessRunning {
         case "--version":
             return ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data())
         default:
-            return ProcessResult(exitCode: 0, stdout: Data("Menu bar service is not installed.".utf8), stderr: Data())
+            return ProcessResult(exitCode: 0, stdout: Data(), stderr: Data())
         }
     }
 }
@@ -57,7 +57,7 @@ private final class InstallScript: ProcessRunning {
             spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         return ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: script, locator: FakeLocator(), http: FakeHTTP("{}")),
+            manager: ClaudeSwapManager(runner: script, locator: FakeLocator(), http: FakeHTTP("{}"), legacyProbe: FakeLegacyProbe()),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
     }
 

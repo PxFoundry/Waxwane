@@ -138,7 +138,7 @@ Waxwane never runs uv's install script itself.
 
 claude-swap comes with its own menu bar app, which runs its own auto-switch engine. Two engines switching the same accounts would fight each other. So while claude-swap's menu bar is installed, Waxwane keeps its own auto-switch off and the status line says why.
 
-Waxwane offers to **Turn off claude-swap's menu bar**. That runs `cswap menubar --uninstall-service` after you confirm, and can take around 15 seconds. You can dismiss the offer and find it again later in Settings → claude-swap. This removes only the menu bar service; your claude-swap accounts and settings stay as they are.
+Waxwane offers to **Turn off claude-swap's menu bar**. That runs `cswap menubar --uninstall-service` after you confirm. You can dismiss the offer and find it again later in Settings → claude-swap. This removes only the menu bar service; your claude-swap accounts and settings stay as they are.
 
 ### Auto-switch threshold
 
@@ -390,7 +390,7 @@ log stream --predicate 'subsystem == "app.pxfoundry.waxwane"'
 - Check the status line. If claude-swap's own menu bar is still installed, turn it off from the status line or from Settings → claude-swap.
 - If it says "Auto-switch stopped", click **Restart**.
 
-**"Checking claude-swap…" shows for a while at launch.** Asking claude-swap whether its own menu bar service is installed can take about 15 seconds. Auto-switch waits for that answer on purpose, so two engines never run at once.
+**"Checking claude-swap…" stays on screen.** Auto-switch waits until Waxwane knows whether claude-swap's own menu bar is installed, so two engines never run at once. Waxwane reads that from launchd and claude-swap's plist files, which normally takes a moment. It doesn't use `cswap menubar --service-status`, because that runs `sfltool` and asks for an administrator password every time. If the check can't get an answer, auto-switch stays blocked to be safe. Open Settings to try again.
 
 **A Codex account says "from Codex session log".** `codex app-server` couldn't be reached for that account, so the numbers come from Codex's session logs and won't include reset credits. Check that `codex` runs in Terminal, and set its path in Settings → Advanced if needed.
 

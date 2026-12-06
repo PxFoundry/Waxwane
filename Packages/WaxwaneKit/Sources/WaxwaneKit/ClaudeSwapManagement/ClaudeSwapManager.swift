@@ -37,11 +37,16 @@ public actor ClaudeSwapManager {
     private let runner: any ProcessRunning
     private let locator: any ExecutableLocating
     private let http: any HTTPFetching
+    private let legacyProbe: any LegacyMenuBarProbing
 
-    public init(runner: any ProcessRunning, locator: any ExecutableLocating, http: any HTTPFetching) {
+    public init(
+        runner: any ProcessRunning, locator: any ExecutableLocating, http: any HTTPFetching,
+        legacyProbe: any LegacyMenuBarProbing
+    ) {
         self.runner = runner
         self.locator = locator
         self.http = http
+        self.legacyProbe = legacyProbe
     }
 
     public func detect() async -> ClaudeSwapInstallState {
@@ -109,20 +114,15 @@ public actor ClaudeSwapManager {
             : .upgraded(from: before, to: after)
     }
 
-    /// Without cswap there's no claude-swap menu bar; a command that fails to run or times out is `.unknown`.
+    /// Without cswap there's no claude-swap menu bar; otherwise the probe reads the service's state.
     public func legacyMenuBarStatus() async -> LegacyMenuBarStatus {
-        guard let executable = await locator.locate(.cswap) else { return .notInstalled }
-        // The command takes about 15 seconds on a real Mac.
-        let command = Command(
-            executable: executable, arguments: ["menubar", "--service-status"],
-            environment: locator.childEnvironment, timeout: .seconds(60))
-        guard let result = try? await runner.run(command) else { return .unknown }
-        return LegacyMenuBarStatus.parse(result.stdoutText)
+        guard await locator.locate(.cswap) != nil else { return .notInstalled }
+        return await legacyProbe.status()
     }
 
     public func uninstallLegacyMenuBar() async throws {
         guard let executable = await locator.locate(.cswap) else { throw WaxwaneError.executableNotFound("cswap") }
-        // Like `--service-status`, this is slow on a real Mac.
+        // launchd can take a while to stop the service.
         let result = try await runner.run(
             Command(
                 executable: executable, arguments: ["menubar", "--uninstall-service"],

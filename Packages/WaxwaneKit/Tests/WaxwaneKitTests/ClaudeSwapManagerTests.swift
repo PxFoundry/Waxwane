@@ -9,10 +9,11 @@ private func ok(_ out: String, err: String = "", code: Int32 = 0) -> ProcessResu
 
 private func manager(
     locator: FakeLocator = FakeLocator(), http: FakeHTTP = FakeHTTP("{}"),
+    legacy: LegacyMenuBarStatus = .notInstalled,
     _ handler: @escaping @Sendable (Command) -> ProcessResult
 ) -> (ClaudeSwapManager, FakeRunner) {
     let runner = FakeRunner(handler)
-    return (ClaudeSwapManager(runner: runner, locator: locator, http: http), runner)
+    return (ClaudeSwapManager(runner: runner, locator: locator, http: http, legacyProbe: FakeLegacyProbe(legacy)), runner)
 }
 
 @Suite struct VersionComparatorTests {
@@ -41,13 +42,74 @@ private func manager(
     }
 }
 
-@Suite struct LegacyMenuBarStatusTests {
-    @Test func parsesLegacyStatus() {
-        let running = "Menu bar service: running (pid 880)\n  starts at login: yes\n  plist: /x\n  build: 1.2.0\n  auto-switch: on"
-        #expect(LegacyMenuBarStatus.parse(running) == .installed(running: true, autoSwitchOn: true))
-        #expect(LegacyMenuBarStatus.parse("Menu bar service is not installed.\nStart it with: cswap menubar") == .notInstalled)
-        #expect(LegacyMenuBarStatus.parse("Menu bar service: stopped\n  auto-switch: off")
-            == .installed(running: false, autoSwitchOn: false))
+@Suite struct SystemLegacyMenuBarProbeTests {
+    private let directories = TemporaryDirectories("waxwane-legacy-probe")
+
+    /// `launchctl print` output for a loaded job, trimmed. The nested `state = active` belongs to an
+    /// endpoint, not the job.
+    private static func printed(state: String) -> String {
+        "gui/501/com.cswap.menubar = {\n\tactive count = 1\n\tstate = \(state)\n\tendpoints = {\n\t\t\"x\" = {\n\t\t\tstate = active\n\t\t}\n\t}\n\tjob state = \(state)\n}\n"
+    }
+
+    private func probe(
+        home: URL, failure: (any Error)? = nil, _ handler: @escaping @Sendable (Command) -> ProcessResult
+    ) -> (SystemLegacyMenuBarProbe, FakeRunner) {
+        let runner = FakeRunner(failure: { _ in failure }, handler)
+        return (SystemLegacyMenuBarProbe(runner: runner, home: home, uid: 501, environment: ["PATH": "/fake/bin"]), runner)
+    }
+
+    private func touch(_ relativePath: String, in home: URL) throws {
+        let url = home.appending(path: relativePath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: url)
+    }
+
+    /// Asks launchd directly, never `cswap menubar --service-status`, which runs `sfltool dumpbtm` and
+    /// asks for an administrator's authorization on macOS 27.
+    @Test func asksLaunchdForTheServiceOnly() async throws {
+        let (p, runner) = probe(home: try directories.make()) { _ in ok(Self.printed(state: "running")) }
+        #expect(await p.status() == .installed(running: true))
+        let command = try #require(runner.commands.first)
+        #expect(command.executable == URL(filePath: "/bin/launchctl"))
+        #expect(command.arguments == ["print", "gui/501/com.cswap.menubar"])
+        #expect(command.environment == ["PATH": "/fake/bin"])
+        #expect(command.timeout == .seconds(10))
+        #expect(runner.commands.count == 1)
+    }
+
+    @Test func loadedButNotRunningIsInstalled() async throws {
+        let (p, _) = probe(home: try directories.make()) { _ in ok(Self.printed(state: "not running")) }
+        #expect(await p.status() == .installed(running: false))
+    }
+
+    @Test func notLoadedWithNoPlistIsNotInstalled() async throws {
+        let (p, _) = probe(home: try directories.make()) { _ in ok("", err: "Could not find service", code: 113) }
+        #expect(await p.status() == .notInstalled)
+    }
+
+    /// claude-swap keeps the plist in LaunchAgents while the menu bar starts at login, and in its backup
+    /// folder while it doesn't; either way it's set up, and it counts as installed as claude-swap counts it.
+    @Test(arguments: ["Library/LaunchAgents/com.cswap.menubar.plist", ".claude-swap-backup/com.cswap.menubar.plist"])
+    func notLoadedWithAPlistIsInstalled(_ plist: String) async throws {
+        let home = try directories.make()
+        try touch(plist, in: home)
+        let (p, _) = probe(home: home) { _ in ok("", code: 113) }
+        #expect(await p.status() == .installed(running: false))
+    }
+
+    /// Anything launchctl doesn't clearly answer keeps auto-switch blocked.
+    @Test func otherFailuresAreUnknown() async throws {
+        let home = try directories.make()
+        let (failing, _) = probe(home: home) { _ in ok("", err: "boom", code: 5) }
+        #expect(await failing.status() == .unknown)
+        let (timedOut, _) = probe(home: home, failure: WaxwaneError.timeout) { _ in ok("") }
+        #expect(await timedOut.status() == .unknown)
+    }
+
+    @Test func readsOnlyTheJobsOwnState() {
+        #expect(SystemLegacyMenuBarProbe.jobState(in: Self.printed(state: "running")) == "running")
+        #expect(SystemLegacyMenuBarProbe.jobState(in: "x = {\n\t\tstate = active\n}") == nil)
+        #expect(SystemLegacyMenuBarProbe.jobState(in: "") == nil)
     }
 }
 
@@ -157,7 +219,7 @@ private func manager(
             events.withLock { $0.append(c.arguments.joined(separator: " ")) }
             return c.arguments == ["upgrade"] ? ok("upgraded\n") : ok("cswap 1.2.0\n")
         }
-        let m = ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}"))
+        let m = ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}"), legacyProbe: FakeLegacyProbe())
         _ = try await m.upgrade()
         #expect(events.withLock { $0 } == ["--version", "upgrade", "invalidate", "--version"])
     }
@@ -176,42 +238,17 @@ private func manager(
         await #expect(throws: WaxwaneError.executableNotFound("cswap")) { try await m.upgrade() }
     }
 
-    @Test func legacyStatusReadsServiceStatus() async {
-        let (m, runner) = manager { _ in ok("Menu bar service: running (pid 1)\n  auto-switch: off") }
-        #expect(await m.legacyMenuBarStatus() == .installed(running: true, autoSwitchOn: false))
-        #expect(runner.commands.first?.arguments == ["menubar", "--service-status"])
+    /// The status comes from the probe, and claude-swap itself isn't asked.
+    @Test(arguments: [LegacyMenuBarStatus.installed(running: true), .installed(running: false), .notInstalled, .unknown])
+    func legacyStatusComesFromTheProbe(_ status: LegacyMenuBarStatus) async {
+        let (m, runner) = manager(legacy: status) { _ in ok("") }
+        #expect(await m.legacyMenuBarStatus() == status)
+        #expect(runner.commands.isEmpty)
     }
 
     @Test func legacyStatusMissingCswapIsNotInstalled() async {
-        let (m, _) = manager(locator: FakeLocator(found: false)) { _ in ok("") }
+        let (m, _) = manager(locator: FakeLocator(found: false), legacy: .installed(running: true)) { _ in ok("") }
         #expect(await m.legacyMenuBarStatus() == .notInstalled)
-    }
-
-    @Test(arguments: [WaxwaneError.timeout, .commandFailed(command: "cswap", message: "spawn failed")])
-    func legacyStatusRunnerFailureIsUnknown(_ error: WaxwaneError) async {
-        let runner = FakeRunner(failure: { _ in error }) { _ in ok("") }
-        let m = ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}"))
-        #expect(await m.legacyMenuBarStatus() == .unknown)
-    }
-
-    /// `cswap menubar --service-status` takes about 15 seconds on a real Mac.
-    @Test func legacyStatusAllowsASlowCommand() async {
-        let (m, runner) = manager { _ in ok("Menu bar service is not installed.\n") }
-        _ = await m.legacyMenuBarStatus()
-        #expect(runner.commands.first?.timeout == .seconds(60))
-    }
-
-    @Test func legacyStatusParsesStdoutOnFailure() async {
-        let (m, _) = manager { _ in ok("Menu bar service is not installed.\n", code: 1) }
-        #expect(await m.legacyMenuBarStatus() == .notInstalled)
-    }
-
-    /// Empty output from a failing command says nothing, so auto-switch stays blocked.
-    @Test func legacyStatusEmptyOutputIsUnknown() async {
-        let (m, _) = manager { _ in ok("", code: 1) }
-        #expect(await m.legacyMenuBarStatus() == .unknown)
-        #expect(LegacyMenuBarStatus.parse("") == .unknown)
-        #expect(LegacyMenuBarStatus.parse("\n  \n") == .unknown)
     }
 
     @Test func uninstallLegacy() async throws {

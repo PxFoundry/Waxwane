@@ -38,3 +38,18 @@ struct FakeLocator: ExecutableLocating {
 
     func invalidate() async {}
 }
+
+/// Reports claude-swap's menu bar status from a closure, so tests can change it or hold it.
+struct FakeLegacyProbe: LegacyMenuBarProbing {
+    private let read: @Sendable () async -> LegacyMenuBarStatus
+
+    init(_ status: LegacyMenuBarStatus = .notInstalled) {
+        read = { status }
+    }
+
+    init(read: @escaping @Sendable () async -> LegacyMenuBarStatus) {
+        self.read = read
+    }
+
+    func status() async -> LegacyMenuBarStatus { await read() }
+}

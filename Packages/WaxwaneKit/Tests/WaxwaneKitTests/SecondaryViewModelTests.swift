@@ -119,35 +119,34 @@ private func secondaryAccount(_ agent: Agent, _ id: AccountID, email: String?) -
     Account(id: id, agent: agent, displayName: email ?? "x", email: email)
 }
 
-private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-switch: on"
-private let secondaryLegacyOff = "Menu bar service is not installed."
+private let secondaryLegacyOn = LegacyMenuBarStatus.installed(running: true)
+private let secondaryLegacyOff = LegacyMenuBarStatus.notInstalled
 
-/// Runs `cswap` for the status view model. The first `menubar --service-status` is held until the test
+/// Answers `cswap --version` for the status view model.
+private func secondaryVersionRunner() -> FakeRunner {
+    FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) }
+}
+
+/// Reads claude-swap's menu bar for the status view model. The first read is held until the test
 /// releases it and then reports `first`; later ones report `later`.
-private final class GatedLegacyRunner: ProcessRunning {
+private final class GatedLegacyProbe: LegacyMenuBarProbing {
     let legacyReads = Occurrences()
     private let gate = Occurrences()
-    private let first: String
-    private let later: String
+    private let first: LegacyMenuBarStatus
+    private let later: LegacyMenuBarStatus
 
-    init(first: String = secondaryLegacyOn, later: String = secondaryLegacyOff) {
+    init(first: LegacyMenuBarStatus = secondaryLegacyOn, later: LegacyMenuBarStatus = secondaryLegacyOff) {
         self.first = first
         self.later = later
     }
 
     func releaseFirstLegacyRead() { gate.record() }
 
-    func run(_ command: Command) async throws -> ProcessResult {
-        let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
-        switch command.arguments {
-        case ["--version"]: return ok("cswap 1.2.0\n")
-        case ["menubar", "--service-status"]:
-            legacyReads.record()
-            guard legacyReads.count == 1 else { return ok(later) }
-            await gate.wait(for: 1)
-            return ok(first)
-        default: return ok("")
-        }
+    func status() async -> LegacyMenuBarStatus {
+        legacyReads.record()
+        guard legacyReads.count == 1 else { return later }
+        await gate.wait(for: 1)
+        return first
     }
 }
 
@@ -439,7 +438,8 @@ private final class GatedHTTP: HTTPFetching {
         let status = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(
                 runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
-                locator: FakeLocator(), http: FakeHTTP(#"{"info":{"version":"1.3.0"}}"#)),
+                locator: FakeLocator(), http: FakeHTTP(#"{"info":{"version":"1.3.0"}}"#),
+                legacyProbe: FakeLegacyProbe(.unknown)),
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         await status.refresh(force: true)
         await h.model.update { $0.refreshInterval = .thirty }.value
@@ -456,7 +456,7 @@ private final class GatedHTTP: HTTPFetching {
         let status = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(
                 runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
-                locator: FakeLocator(), http: http),
+                locator: FakeLocator(), http: http, legacyProbe: FakeLegacyProbe(.unknown)),
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         let refresh = Task { await status.refresh(force: true) }
         await http.arrivals.wait(for: 1)
@@ -809,29 +809,26 @@ private final class GatedHTTP: HTTPFetching {
     }
 
     private final class Script: Sendable {
-        let legacy: Mutex<String>
+        let legacy: Mutex<LegacyMenuBarStatus>
         let version: Mutex<String>
-        /// Makes `cswap menubar --service-status` time out.
+        /// Makes reading claude-swap's menu bar fail.
         let legacyFails = Mutex(false)
         /// Makes `cswap menubar --uninstall-service` fail.
         let uninstallFails = Mutex(false)
-        init(legacy: String, version: String) {
+        init(legacy: LegacyMenuBarStatus, version: String) {
             self.legacy = Mutex(legacy)
             self.version = Mutex(version)
         }
     }
 
     private func makeStatus(
-        installed: String = "1.2.0", latest: String = "1.3.0", legacy: String = secondaryLegacyOff,
+        installed: String = "1.2.0", latest: String = "1.3.0", legacy: LegacyMenuBarStatus = secondaryLegacyOff,
         locator: FakeLocator = FakeLocator(), uvInstallExit: Int32 = 0, httpBody: String? = nil,
         httpGate: FetchGate? = nil,
         settings: WaxwaneSettings = WaxwaneSettings(), settingsStore: SettingsStore? = nil
     ) async -> (StatusHarness, Script) {
         let script = Script(legacy: legacy, version: installed)
-        let runner = FakeRunner(failure: { command in
-            command.arguments == ["menubar", "--service-status"] && script.legacyFails.withLock { $0 }
-                ? WaxwaneError.timeout : nil
-        }) { command in
+        let runner = FakeRunner { command in
             let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
             switch command.arguments.first {
             case "--version": return ok("cswap \(script.version.withLock { $0 })\n")
@@ -843,14 +840,15 @@ private final class GatedHTTP: HTTPFetching {
                     script.legacy.withLock { $0 = secondaryLegacyOff }
                     return ok("")
                 }
-                return ok(script.legacy.withLock { $0 })
+                return ok("")
             case "upgrade": return ok("Already up to date\n")
             case "tool": return ProcessResult(exitCode: uvInstallExit, stdout: Data("installed\n".utf8), stderr: Data("boom".utf8))
             default: return ok("")
             }
         }
         let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#, gate: httpGate)
-        let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http)
+        let probe = FakeLegacyProbe { script.legacyFails.withLock { $0 } ? .unknown : script.legacy.withLock { $0 } }
+        let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http, legacyProbe: probe)
         let store = settingsStore ?? SettingsStore(url: tempURL("settings.json"))
         try? await store.save(settings)
         let spawner = FakeAutoSpawner()
@@ -915,7 +913,7 @@ private final class GatedHTTP: HTTPFetching {
         let (h, _) = await makeStatus(legacy: secondaryLegacyOn)
         h.autoSwitch.setEnabled(true)
         await h.model.refresh(force: false)
-        #expect(h.model.legacy == .installed(running: true, autoSwitchOn: true))
+        #expect(h.model.legacy == .installed(running: true))
         #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
     }
 
@@ -956,7 +954,7 @@ private final class GatedHTTP: HTTPFetching {
     }
 
     @Test func installedButStoppedLegacyAlsoBlocks() async {
-        let (h, _) = await makeStatus(legacy: "Menu bar service: stopped\n  auto-switch: off")
+        let (h, _) = await makeStatus(legacy: .installed(running: false))
         h.autoSwitch.setEnabled(true)
         await h.model.refresh(force: false)
         #expect(h.autoSwitch.state == .blocked(reason: "claude-swap menu bar is running"))
@@ -1020,7 +1018,7 @@ private final class GatedHTTP: HTTPFetching {
         let model = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(
                 runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
-                locator: FakeLocator(), http: http),
+                locator: FakeLocator(), http: http, legacyProbe: FakeLegacyProbe(.unknown)),
             settingsStore: store,
             autoSwitch: AutoSwitchHost(
                 spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
@@ -1059,7 +1057,7 @@ private final class GatedHTTP: HTTPFetching {
         let model = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(
                 runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
-                locator: FakeLocator(), http: http),
+                locator: FakeLocator(), http: http, legacyProbe: FakeLegacyProbe(.unknown)),
             settingsStore: store,
             autoSwitch: AutoSwitchHost(
                 spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
@@ -1078,24 +1076,25 @@ private final class GatedHTTP: HTTPFetching {
 
     /// When two refreshes overlap, the one started last decides, whichever finishes last.
     @Test func overlappingRefreshesKeepTheNewestResult() async {
-        let runner = GatedLegacyRunner()
+        let probe = GatedLegacyProbe()
+        let runner = secondaryVersionRunner()
         let store = SettingsStore(url: tempURL("settings.json"))
         try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
         let autoSwitch = AutoSwitchHost(
             spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let model = ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}"), legacyProbe: probe),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
         autoSwitch.setEnabled(true)
 
         // The first refresh reads claude-swap's menu bar as installed, but only after the second has
         // read it as turned off.
         let first = Task { await model.refresh(force: false) }
-        await runner.legacyReads.wait(for: 1)
+        await probe.legacyReads.wait(for: 1)
         await model.refresh(force: false)
         #expect(model.legacy == .notInstalled)
-        runner.releaseFirstLegacyRead()
+        probe.releaseFirstLegacyRead()
         await first.value
 
         #expect(model.legacy == .notInstalled)
@@ -1105,7 +1104,8 @@ private final class GatedHTTP: HTTPFetching {
 
     /// The mirror case: a stale "not installed" can't unblock auto-switch after a newer "installed".
     @Test func staleNotInstalledDoesNotUnblockAfterANewerInstalled() async {
-        let runner = GatedLegacyRunner(first: secondaryLegacyOff, later: secondaryLegacyOn)
+        let probe = GatedLegacyProbe(first: secondaryLegacyOff, later: secondaryLegacyOn)
+        let runner = secondaryVersionRunner()
         let store = SettingsStore(url: tempURL("settings.json"))
         try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
         let spawner = FakeAutoSpawner()
@@ -1113,18 +1113,18 @@ private final class GatedHTTP: HTTPFetching {
             spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let model = ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}"), legacyProbe: probe),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
         autoSwitch.setEnabled(true)
 
         let first = Task { await model.refresh(force: false) }
-        await runner.legacyReads.wait(for: 1)
+        await probe.legacyReads.wait(for: 1)
         await model.refresh(force: false)
-        #expect(model.legacy == .installed(running: true, autoSwitchOn: true))
-        runner.releaseFirstLegacyRead()
+        #expect(model.legacy == .installed(running: true))
+        probe.releaseFirstLegacyRead()
         await first.value
 
-        #expect(model.legacy == .installed(running: true, autoSwitchOn: true))
+        #expect(model.legacy == .installed(running: true))
         #expect(autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.legacyRunning))
         #expect(spawner.commands.isEmpty)
     }
@@ -1244,7 +1244,6 @@ private final class GatedHTTP: HTTPFetching {
                 locator.install()
                 return ok("installed\n")
             case "--version": return ok("cswap 1.2.0\n")
-            case "menubar": return ok(secondaryLegacyOff)
             default: return ok("")
             }
         }
@@ -1255,7 +1254,7 @@ private final class GatedHTTP: HTTPFetching {
             spawner: spawner, locator: locator, notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let model = ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}")),
+            manager: ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}"), legacyProbe: FakeLegacyProbe()),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
         return (model, autoSwitch, locator, spawner)
     }
@@ -1302,12 +1301,12 @@ private final class GatedHTTP: HTTPFetching {
     /// A status model whose `cswap upgrade` moves claude-swap from 1.2.0 to `upgradedTo`, with auto-switch
     /// on and running.
     private func makeRunningForUpgrade(upgradedTo: String) async -> (ClaudeSwapStatusViewModel, AutoSwitchHost, FakeAutoSpawner) {
+        let probe = FakeLegacyProbe(secondaryLegacyOff)
         let version = Mutex("1.2.0")
         let runner = FakeRunner { command in
             let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
             switch command.arguments.first {
             case "--version": return ok("cswap \(version.withLock { $0 })\n")
-            case "menubar": return ok(secondaryLegacyOff)
             case "upgrade":
                 version.withLock { $0 = upgradedTo }
                 return ok("done\n")
@@ -1321,7 +1320,7 @@ private final class GatedHTTP: HTTPFetching {
             spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let model = ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}"), legacyProbe: probe),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
         autoSwitch.setEnabled(true)
         await model.refresh(force: false)

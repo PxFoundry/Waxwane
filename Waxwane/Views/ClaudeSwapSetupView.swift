@@ -19,7 +19,7 @@ struct ClaudeSwapSetupView: View {
                     .font(Theme.caption)
                     .foregroundStyle(Theme.attention)
             }
-            if case .installed(running: _, autoSwitchOn: _)? = model.legacy {
+            if case .installed? = model.legacy {
                 legacyNotice
             }
             if let output = model.lastOutput, !output.isEmpty {

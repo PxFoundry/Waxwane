@@ -98,7 +98,10 @@ import WaxwaneKit
             onSwitch: { Task { await coordinator.refresh(detail: .full, afterChange: true) } })
 
         let claudeSwapStatus = ClaudeSwapStatusViewModel(
-            manager: ClaudeSwapManager(runner: runner, locator: locator, http: URLSession.shared),
+            manager: ClaudeSwapManager(
+                runner: runner, locator: locator, http: URLSession.shared,
+                legacyProbe: SystemLegacyMenuBarProbe(
+                    runner: runner, home: home, uid: getuid(), environment: locator.childEnvironment)),
             settingsStore: settingsStore,
             autoSwitch: autoSwitch)
         let settings = SettingsViewModel(
@@ -166,8 +169,7 @@ import WaxwaneKit
     /// check unblocks it, so a second engine never starts. Enabling auto-switch before the check is
     /// therefore safe, and shows "Checking claude-swap…" while it runs.
     ///
-    /// Polling doesn't wait for the check: `cswap menubar --service-status` can take 15 seconds, and live
-    /// numbers don't depend on it.
+    /// Polling doesn't wait for the check: live numbers don't depend on it.
     private func start() async {
         // A sign-in Waxwane quit during leaves an unlisted home behind; nothing else uses it.
         _ = try? await codexStore.sweepUncommittedHomes()
