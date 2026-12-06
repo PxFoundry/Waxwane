@@ -108,12 +108,12 @@ public final class UsageCoordinator {
         guard !due.isEmpty else { return }
 
         var anySucceeded = false
-        await withTaskGroup(of: (Agent, Result<[Account], any Error>).self) { group in
+        await withTaskGroup(of: FetchResult.self) { group in
             for provider in due {
                 startFetch(provider, detail: detail, in: &group)
             }
-            for await (agent, result) in group {
-                if apply(result, for: agent) { anySucceeded = true }
+            for await (agent, fetched, result) in group {
+                if apply(result, for: agent, detail: fetched) { anySucceeded = true }
                 // A cancelled refresh leaves the request for the agent's next fetch.
                 if !Task.isCancelled, let again = refetch[agent],
                     let provider = providers.first(where: { $0.agent == agent })
@@ -127,9 +127,11 @@ public final class UsageCoordinator {
         if anySucceeded { await persist() }
     }
 
+    private typealias FetchResult = (Agent, FetchDetail, Result<[Account], any Error>)
+
     private func startFetch(
         _ provider: any UsageProvider, detail: FetchDetail,
-        in group: inout TaskGroup<(Agent, Result<[Account], any Error>)>
+        in group: inout TaskGroup<FetchResult>
     ) {
         inFlight[provider.agent] = Fetch(detail: detail, startedAt: now())
         // A fetch starting now answers any earlier request for its agent.
@@ -139,13 +141,13 @@ public final class UsageCoordinator {
 
     private static func addFetch(
         _ provider: any UsageProvider, detail: FetchDetail,
-        to group: inout TaskGroup<(Agent, Result<[Account], any Error>)>
+        to group: inout TaskGroup<FetchResult>
     ) {
         group.addTask {
             do {
-                return (provider.agent, .success(try await provider.accounts(detail: detail)))
+                return (provider.agent, detail, .success(try await provider.accounts(detail: detail)))
             } catch {
-                return (provider.agent, .failure(error))
+                return (provider.agent, detail, .failure(error))
             }
         }
     }
@@ -205,10 +207,13 @@ public final class UsageCoordinator {
     }
 
     /// Returns whether the result was a success.
-    private func apply(_ result: Result<[Account], any Error>, for agent: Agent) -> Bool {
+    private func apply(_ result: Result<[Account], any Error>, for agent: Agent, detail: FetchDetail) -> Bool {
         switch result {
-        case .success(let accounts):
+        case .success(var accounts):
             let takenAt = now()
+            if detail == .background {
+                accounts = Self.keepingCreditDetails(of: snapshot.accounts, in: accounts, now: takenAt)
+            }
             liveAgents.insert(agent)
             cachedAgents.remove(agent)
             updatedAt[agent] = Self.freshness(of: accounts, readAt: takenAt)
@@ -232,6 +237,22 @@ public final class UsageCoordinator {
     private static func replacing(_ agent: Agent, with accounts: [Account], in current: [Account]) -> [Account] {
         Agent.allCases.flatMap { other in
             other == agent ? accounts : current.filter { $0.agent == other }
+        }
+    }
+
+    /// `accounts`, where a background read left out the details of credits still available, with the
+    /// details the same account had before (from a full read, or the cache of one), less any expired.
+    /// Background polls ask Codex to leave the details out (spec §7.3), and only a full read replaces them.
+    private static func keepingCreditDetails(
+        of previous: [Account], in accounts: [Account], now: Date
+    ) -> [Account] {
+        accounts.map { account in
+            guard let credits = account.resetCredits, credits.availableCount > 0, credits.credits.isEmpty,
+                  let earlier = previous.first(where: { $0.id == account.id })?.resetCredits?.credits
+            else { return account }
+            var kept = account
+            kept.resetCredits?.credits = earlier.filter { credit in credit.expiresAt.map { $0 > now } ?? true }
+            return kept
         }
     }
 

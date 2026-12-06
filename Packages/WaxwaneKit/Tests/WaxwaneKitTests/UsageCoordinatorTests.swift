@@ -397,6 +397,82 @@ import Testing
         #expect(coordinator.snapshot.accounts == claudeAccounts + codexAccounts)
     }
 
+    // MARK: Reset-credit details
+
+    /// A Codex account whose reset credits carry details, as a full read returns, or only a count, as
+    /// a background read does.
+    private func codexAccount(available: Int, credits: [ResetCredit]) -> Account {
+        Account(
+            id: .codexMain, agent: .codex, displayName: "Main",
+            resetCredits: ResetCredits(availableCount: available, credits: credits))
+    }
+
+    private nonisolated static let laterCredit = ResetCredit(
+        id: "later", title: "Usage reset", expiresAt: now.addingTimeInterval(7 * 86_400))
+    private nonisolated static let expiredCredit = ResetCredit(
+        id: "expired", title: "Usage reset", expiresAt: now.addingTimeInterval(-60))
+
+    /// Background polls ask Codex to leave the credit details out, so the expiry shown on hover
+    /// comes from the last full read until the next one.
+    @Test func backgroundReadKeepsTheLastFullReadsCreditDetails() async {
+        let codex = FakeUsageProvider(agent: .codex, results: [
+            .success([codexAccount(available: 1, credits: [Self.laterCredit])]),
+            .success([codexAccount(available: 1, credits: [])]),
+        ])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits
+            == ResetCredits(availableCount: 1, credits: [Self.laterCredit]))
+    }
+
+    @Test func carriedCreditDetailsDropExpiredCredits() async {
+        let codex = FakeUsageProvider(agent: .codex, results: [
+            .success([codexAccount(available: 2, credits: [Self.laterCredit, Self.expiredCredit])]),
+            .success([codexAccount(available: 1, credits: [])]),
+        ])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits
+            == ResetCredits(availableCount: 1, credits: [Self.laterCredit]))
+    }
+
+    /// A background read that says none are left, or a full read, is taken as it is.
+    @Test func creditDetailsAreNotCarriedWhenNoneAreLeftOrTheReadIsFull() async {
+        let codex = FakeUsageProvider(agent: .codex, results: [
+            .success([codexAccount(available: 1, credits: [Self.laterCredit])]),
+            .success([codexAccount(available: 0, credits: [])]),
+            .success([codexAccount(available: 1, credits: [Self.laterCredit])]),
+            .success([codexAccount(available: 1, credits: [])]),
+        ])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 0, credits: []))
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .full)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
+    }
+
+    /// The cache holds what a full read saw, so the first background poll after launch keeps it.
+    @Test func backgroundReadKeepsCachedCreditDetails() async {
+        let cache = FakeSnapshotCache(Snapshot(
+            accounts: [codexAccount(available: 1, credits: [Self.laterCredit])], takenAt: Self.now))
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([codexAccount(available: 1, credits: [])])])
+        let coordinator = makeCoordinator([codex], cache: cache)
+
+        await coordinator.loadCached()
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits
+            == ResetCredits(availableCount: 1, credits: [Self.laterCredit]))
+        #expect(await cache.saved.last?.accounts.first?.resetCredits?.credits == [Self.laterCredit])
+    }
+
     // MARK: Loop
 
     @Test func loopRefreshesThenSleepsAndRestartsOnIntervalChange() async {
