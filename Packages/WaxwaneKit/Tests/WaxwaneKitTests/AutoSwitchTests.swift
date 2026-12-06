@@ -470,6 +470,21 @@ import Testing
         #expect(h.pidFile.read() == nil)
     }
 
+    /// A child halted earlier, say by a block, that is still exiting at quit is waited for too.
+    @Test func shutDownForTerminationWaitsForAChildStillExitingFromAHalt() async {
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        h.host.setBlocked("claude-swap menu bar is running")
+        #expect(h.pidFile.read()?.pid == 77)
+
+        // The child finishes exiting while the host waits on the main actor.
+        let child = h.spawner.processes[0]
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { child.exit(FakeAutoProcess.terminatedStatus) }
+        h.host.shutDownForTermination(waitingUpTo: 5)
+        #expect(h.pidFile.read() == nil)
+    }
+
     /// A child that doesn't exit in time keeps its record, for the next launch to deal with.
     @Test func shutDownForTerminationKeepsTheRecordOfAChildStillRunning() async {
         let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// Runs `cswap auto --json` while auto-switch is enabled and not blocked, turning its events into
 /// notifications and restarting it with backoff when it exits unexpectedly.
@@ -43,6 +44,8 @@ public final class AutoSwitchHost {
     /// Ends once the child most recently terminated by `halt()` has exited. A new child is only
     /// spawned after this, so two `cswap auto` engines never run at once.
     @ObservationIgnored private var lastHaltedChildExit: Task<Void, Never>?
+    /// The child `lastHaltedChildExit` waits for.
+    @ObservationIgnored private var lastHaltedChild: (any SpawnedProcess)?
     /// Ends once every supervisor `halt()` has given up, and each halted child has exited.
     @ObservationIgnored private var retiredWork: Task<Void, Never>?
     /// The one-time `reapOrphans`, which every spawn waits for.
@@ -140,6 +143,7 @@ public final class AutoSwitchHost {
                 pidFile?.clear(child.processIdentifier)
             }
             lastHaltedChildExit = childExit
+            lastHaltedChild = child
         }
         let earlier = retiredWork
         retiredWork = Task {
@@ -149,23 +153,31 @@ public final class AutoSwitchHost {
         }
     }
 
-    /// For quitting: turns auto-switch off and blocks for up to `timeout` while the child exits, so its
-    /// pidfile record can be removed. A child still running after that keeps its record, which the
-    /// next launch checks.
+    /// For quitting: turns auto-switch off and blocks for up to `timeout` while the child exits, along
+    /// with any child halted earlier that is still exiting, so their pidfile records can be removed. A
+    /// child still running after that keeps its record, which the next launch checks.
     public func shutDownForTermination(waitingUpTo timeout: TimeInterval) {
-        let child = child
+        // One that has already exited is waited for no time at all.
+        let children = [lastHaltedChild, child].compactMap { $0 }
         enabled = false
         halt()
         state = .off
-        guard let child else { return }
-        let exited = DispatchSemaphore(value: 0)
-        // Off the main actor, which this blocks; the child's exit doesn't need it.
-        Task.detached {
-            _ = await child.waitForExit()
-            exited.signal()
+        guard !children.isEmpty else { return }
+        let exited = Mutex<[Int32]>([])
+        let waits = DispatchGroup()
+        // Off the main actor, which this blocks; a child's exit doesn't need it. `halt()`'s own wait,
+        // which would clear the record, can't run until this returns.
+        for child in children {
+            waits.enter()
+            Task.detached {
+                _ = await child.waitForExit()
+                exited.withLock { $0.append(child.processIdentifier) }
+                waits.leave()
+            }
         }
-        if exited.wait(timeout: .now() + timeout) == .success {
-            pidFile?.clear(child.processIdentifier)
+        _ = waits.wait(timeout: .now() + timeout)
+        for pid in exited.withLock({ $0 }) {
+            pidFile?.clear(pid)
         }
     }
 
