@@ -82,7 +82,9 @@ private struct MenuBarPanel: View {
         openSettingsWindow()
     }
 
-    private func openAddAccount() {
+    /// Add Account starts over at `agent`'s first step, or at choosing an agent, even if it's already open.
+    private func openAddAccount(_ agent: Agent?) {
+        environment.addAccount.reset(adding: agent)
         NSApp.activate()
         openWindow(id: AddAccountWindow.id)
     }
@@ -95,7 +97,7 @@ private struct MenuBarPanel: View {
     }
 }
 
-/// The Add Account window, which starts over each time it opens. Closing it cancels a Codex
+/// The Add Account window. The panel starts it over each time it opens it. Closing it cancels a Codex
 /// sign-in in progress, so `codex login` doesn't outlive the window.
 private struct AddAccountWindow: View {
     static let id = "add-account"
@@ -105,7 +107,6 @@ private struct AddAccountWindow: View {
 
     var body: some View {
         AddAccountView(model: model, onClose: { dismissWindow(id: Self.id) })
-            .onAppear(perform: model.reset)
             .onDisappear(perform: model.cancelSignIn)
     }
 }

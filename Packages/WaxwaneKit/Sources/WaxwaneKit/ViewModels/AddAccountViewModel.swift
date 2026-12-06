@@ -29,11 +29,16 @@ public final class AddAccountViewModel {
         self.coordinator = coordinator
     }
 
-    /// Starts over at choosing an agent with empty fields, as when the window opens again. An action in
-    /// progress is left alone, since it sets the step itself when it finishes.
-    public func reset() {
+    /// Starts over with empty fields at `agent`'s first step, or at choosing an agent when nil, as when
+    /// the window opens again. An action in progress is left alone, since it sets the step itself when
+    /// it finishes.
+    public func reset(adding agent: Agent? = nil) {
         if case .working = step { return }
-        step = .chooseAgent
+        step = switch agent {
+        case .claudeCode: .claudeInstructions
+        case .codex: .codexSignIn
+        case nil: .chooseAgent
+        }
         tokenText = ""
         tokenEmail = ""
         codexName = ""

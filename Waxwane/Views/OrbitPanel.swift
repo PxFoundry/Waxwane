@@ -5,7 +5,8 @@ import WaxwaneKit
 struct OrbitPanel: View {
     var model: OrbitViewModel
     var openSettings: () -> Void
-    var openAddAccount: () -> Void
+    /// Opens Add Account at the given agent's first step, or at choosing an agent when nil.
+    var openAddAccount: (Agent?) -> Void
     /// Handles "Restart" on the status line. Without it, Restart opens Settings too.
     var onStatusAction: ((StatusAction) -> Void)?
     /// The offer to turn off claude-swap's own menu bar, shown under the status line while set.
@@ -156,7 +157,7 @@ struct OrbitPanel: View {
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Button("＋ Add", action: openAddAccount)
+            Button("＋ Add") { openAddAccount(nil) }
                 .buttonStyle(.plain)
                 .font(Theme.body)
                 .foregroundStyle(Theme.link)
@@ -197,28 +198,40 @@ struct OrbitPanel: View {
         }
     }
 
+    /// "Add your first account", with a button for each agent (spec §8.2).
     private var emptyState: some View {
         VStack(spacing: 12) {
             Text("Add your first account")
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
-            Button(action: openAddAccount) {
-                Text("＋ Add")
-                    .font(Theme.body)
-                    .foregroundStyle(Theme.panelBackground)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Theme.accent, in: Capsule())
+            HStack(spacing: 10) {
+                addButton("Add Claude account", agent: .claudeCode)
+                addButton("Add Codex account", agent: .codex)
             }
-            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: HeroCard.cornerRadius))
     }
+
+    private func addButton(_ title: String, agent: Agent) -> some View {
+        Button { openAddAccount(agent) } label: {
+            HStack(spacing: 6) {
+                Text(agent.glyph)
+                Text(title)
+            }
+            .font(Theme.body)
+            .foregroundStyle(Theme.panelBackground)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Theme.accent, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 #Preview {
     @Previewable @State var model = PreviewFixtures.orbitViewModel(now: .now)
-    OrbitPanel(model: model, openSettings: {}, openAddAccount: {})
+    OrbitPanel(model: model, openSettings: {}, openAddAccount: { _ in })
 }

@@ -678,6 +678,31 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.model.codexName.isEmpty)
     }
 
+    /// The empty panel's "Add Claude account" and "Add Codex account" open Add Account at that agent's
+    /// first step, with empty fields.
+    @Test func resetForAnAgentStartsAtItsFirstStep() async {
+        let h = await makeAdd()
+        h.model.codexName = "Work"
+        h.model.tokenText = "sk-ant-oat01-abcdefghijklmnop"
+        h.model.reset(adding: .claudeCode)
+        #expect(h.model.step == .claudeInstructions)
+        #expect(h.model.codexName.isEmpty)
+        #expect(h.model.tokenText.isEmpty)
+        h.model.codexName = "Work"
+        h.model.reset(adding: .codex)
+        #expect(h.model.step == .codexSignIn)
+        #expect(h.model.codexName.isEmpty)
+        h.model.reset(adding: nil)
+        #expect(h.model.step == .chooseAgent)
+    }
+
+    @Test func resetForAnAgentLeavesAnActionInProgressAlone() async {
+        let h = await makeAdd()
+        h.model.step = .working("Waiting for browser sign-in…")
+        h.model.reset(adding: .claudeCode)
+        #expect(h.model.step == .working("Waiting for browser sign-in…"))
+    }
+
     @Test func resetLeavesAnActionInProgressAlone() async {
         let h = await makeAdd()
         h.model.codexName = "Work"
