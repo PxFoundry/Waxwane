@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WaxwaneKit
 
@@ -13,20 +14,26 @@ struct OrbitPanel: View {
     var legacyHandover: LegacyHandoverPrompt?
 
     static let width: CGFloat = 400
-    static let maxHeight: CGFloat = 640
     static let sideInset: CGFloat = 24
+    /// How many other accounts show before the list scrolls. The panel grows with the accounts up to
+    /// this many, and stays that tall with more.
+    static let visibleRowLimit = 3
     /// The gap above the account list.
     private static let rowsTopPadding: CGFloat = 6
+    /// The fade at the bottom of the account list when it scrolls.
+    private static let moreRowsFadeHeight: CGFloat = 14
+    /// Room kept free between the panel and the bottom of the screen.
+    private static let screenMargin: CGFloat = 16
 
-    /// Measured heights of the parts around the account list, which scrolls once the panel would pass
-    /// `maxHeight`. Nil until measured, when the estimates below stand in.
+    /// Measured heights: the parts around the account list, and the first `visibleRowLimit` rows. Nil
+    /// until measured, when the estimates below stand in.
     @State private var topHeight: CGFloat?
-    @State private var rowsHeight: CGFloat?
+    @State private var visibleRowsHeight: CGFloat?
     @State private var footerHeight: CGFloat?
 
     /// Estimates for the first layout pass. The parts around the list are estimated on the high side
-    /// (a hero card with a credits chip and extra lines is about 440 pt with the header), so that pass
-    /// fits within `maxHeight`; at worst the list starts a little short and grows once measured.
+    /// (a hero card with a credits chip and extra lines is about 440 pt with the header); at worst the
+    /// list starts a little short and grows once measured.
     private static let estimatedTopHeight: CGFloat = 440
     private static let estimatedFooterHeight: CGFloat = 70
     private static let estimatedRowHeight: CGFloat = 95
@@ -163,6 +170,12 @@ struct OrbitPanel: View {
             Text("Other accounts")
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
+            // With more than fit, the count says the list scrolls.
+            if model.rows.count > Self.visibleRowLimit {
+                Text("\(model.rows.count)")
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.textTertiary)
+            }
             Spacer()
             Button("＋ Add") { openAddAccount(nil) }
                 .buttonStyle(.plain)
@@ -171,38 +184,56 @@ struct OrbitPanel: View {
         }
     }
 
-    /// The height left for the account list once the rest of the panel is in.
-    private var rowsAvailableHeight: CGFloat {
+    /// The tallest the account list may be so the whole panel still fits on the screen, for a small
+    /// display or a long list of notices.
+    private var rowsScreenLimit: CGFloat {
+        let screen = (NSScreen.main?.visibleFrame.height ?? 900) - Self.screenMargin
         let top = topHeight ?? Self.estimatedTopHeight
         let footer = footerHeight ?? Self.estimatedFooterHeight
-        return max(0, Self.maxHeight - top - footer - Self.rowsTopPadding)
+        return max(0, screen - top - footer - Self.rowsTopPadding)
     }
 
-    /// The rows, as tall as they are up to the room left, scrolling beyond it. Before the rows are
-    /// measured, an estimate from their count sizes the list, so the first pass is neither empty nor
-    /// taller than the panel.
+    /// The account list is exactly as tall as its first `visibleRowLimit` rows, so the panel grows with
+    /// up to that many accounts and scrolls through any more. Before the rows are measured, an
+    /// estimate from their count sizes the list.
     private var accountList: some View {
-        let height = rowsHeight ?? CGFloat(model.rows.count) * Self.estimatedRowHeight
+        let shown = Array(model.rows.prefix(Self.visibleRowLimit))
+        let more = Array(model.rows.dropFirst(Self.visibleRowLimit))
+        let height = visibleRowsHeight ?? CGFloat(shown.count) * Self.estimatedRowHeight
         return ScrollView {
-            rows
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { rowsHeight = $0 }
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown) { accountRow($0) }
+                }
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { visibleRowsHeight = $0 }
+                ForEach(more) { accountRow($0) }
+            }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(height, rowsAvailableHeight))
+        // A permanent scroll bar (the system default with a mouse) would narrow the rows out of line
+        // with the header; the fade below says there's more instead.
+        .scrollIndicators(.never)
+        .frame(height: min(height, rowsScreenLimit))
+        .overlay(alignment: .bottom) {
+            // A hint that more accounts are below. It covers only the last row's bottom padding.
+            if !more.isEmpty {
+                LinearGradient(colors: [Theme.panelBackground.opacity(0), Theme.panelBackground], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.moreRowsFadeHeight)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
-    private var rows: some View {
+    private func accountRow(_ row: AccountRowModel) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(model.rows) { row in
-                AccountRow(row: row) {
-                    Task { await model.switchTo(row.id) }
-                }
-                .padding(.top, 15)
-                .padding(.bottom, 11)
-                Rectangle()
-                    .fill(Theme.divider)
-                    .frame(height: 1)
+            AccountRow(row: row) {
+                Task { await model.switchTo(row.id) }
             }
+            .padding(.top, 15)
+            .padding(.bottom, 11)
+            Rectangle()
+                .fill(Theme.divider)
+                .frame(height: 1)
         }
     }
 

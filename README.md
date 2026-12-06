@@ -187,7 +187,7 @@ Rename or remove extra Codex accounts in Settings → Codex accounts. Removing o
 
 - **Header:** the title, a status line when something needs you (auto-switch stopped, claude-swap missing, the old menu bar still installed, and so on), and **⚙** for Settings and Quit.
 - **Hero card:** the active Claude account with its 5-hour ring, weekly bar, reset times, credits and extra usage, and the **•••** actions menu.
-- **Other accounts:** every other Claude account first, then your Codex accounts. Disabled accounts are dimmed and tagged **Paused**. Accounts with a problem, such as a login that needs renewing, say so on their row.
+- **Other accounts:** every other Claude account first, then your Codex accounts. Disabled accounts are dimmed and tagged **Paused**. Accounts with a problem, such as a login that needs renewing, say so on their row. The panel grows to fit up to three other accounts. With more, the list scrolls, and the count next to "Other accounts" shows how many there are.
 - **Footer:** how long ago the oldest live reading arrived ("Updated 2m ago", or "· stale" when it's too old), the Used/Remaining toggle, and a badge when a claude-swap update is available.
 
 Countdowns tick live from the actual reset times. When a window's reset time passes, it shows 0% with "reset, refreshing…" until the next reading arrives.
