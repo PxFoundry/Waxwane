@@ -382,6 +382,17 @@ Unit tests never touch the network or the real CLIs. The `swift test` command ab
 
 `scripts/release.sh <version>` builds the Release app, signs it with the Developer ID, notarizes and staples it, and packages a DMG. It then signs the update for Sparkle, writes `appcast.xml`, and, after asking, tags the release and publishes it on GitHub. `--dry-run` does everything except notarizing and publishing. The one-time setup (notarization login, Sparkle signing key and its backup) and a local update test are in [docs/releasing.md](docs/releasing.md).
 
+### Cleaning up
+
+`scripts/cleanup.sh` deletes everything the project regenerates on its own and lists each item with its size, then the total freed. That covers `build/`, WaxwaneKit's `.build`, the generated `Waxwane.xcodeproj`, `.DS_Store` and `.xcuserstate` files, and this project's DerivedData. Run `xcodegen generate` afterwards to get the Xcode project back.
+
+```sh
+scripts/cleanup.sh --dry-run   # list what would go, with sizes
+scripts/cleanup.sh
+```
+
+Release builds in `build/release/<version>/` are kept. Each holds the archive with that build's debug symbols, which a rebuild can't reproduce; pass `--releases` to remove them too. `--keep-project`, `--no-derived-data` and `--superpowers` adjust the rest; `--help` lists them. The script leaves build output alone while a build or release is running, the Xcode project alone while Xcode is open, and DerivedData alone while a Waxwane built there is running.
+
 ### Logs
 
 Waxwane logs through the unified logging system under the subsystem `app.pxfoundry.waxwane`:
