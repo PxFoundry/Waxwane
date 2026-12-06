@@ -22,12 +22,17 @@ import WaxwaneKit
     private let codexStore: CodexHomeStore
     private var terminationObserver: (any NSObjectProtocol)?
     private var sigtermSource: (any DispatchSourceSignal)?
+    /// Held for the life of the process; nil only when the lock file couldn't be used.
+    private let instanceLock: InstanceLock?
 
     init() {
         let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         let root = URL.applicationSupportDirectory.appending(path: "Waxwane", directoryHint: .isDirectory)
         try? fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Before anything spawns or sweeps: a second Waxwane would be a second auto-switch engine.
+        instanceLock = Self.lockSingleInstance(at: root.appending(path: "instance.lock"))
 
         // Process layer. The locator reads overrides off the main actor, so it gets a thread-safe copy
         // of the settings view model's overrides, kept current by `followExecutableOverrides()`.
@@ -127,6 +132,29 @@ import WaxwaneKit
     }
 
     // MARK: Startup
+
+    /// Takes the single-instance lock, or brings the Waxwane holding it forward and exits.
+    ///
+    /// A lock file that can't be used for another reason doesn't stop Waxwane, which can't tell
+    /// whether another copy is running and would otherwise not run at all.
+    private static func lockSingleInstance(at url: URL) -> InstanceLock? {
+        let acquisition: InstanceLock.Acquisition
+        do {
+            acquisition = try InstanceLock.acquire(at: url)
+        } catch {
+            return nil
+        }
+        switch acquisition {
+        case .acquired(let lock):
+            return lock
+        case .heldByAnotherInstance:
+            let bundleID = Bundle.main.bundleIdentifier ?? "app.pxfoundry.waxwane"
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }?
+                .activate()
+            exit(0)
+        }
+    }
 
     /// Shows the cache, starts polling, then checks claude-swap's own menu bar. The auto-switch host
     /// stops any `cswap auto` an earlier Waxwane left running before it first spawns its own.
