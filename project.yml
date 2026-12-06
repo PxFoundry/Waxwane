@@ -15,6 +15,9 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - Waxwane
+      # The app icon, made in Icon Composer. Edit it there; builds pick up the changes.
+      - path: designs/AppIcon.icon
+        buildPhase: resources
     dependencies:
       - package: WaxwaneKit
       - package: Sparkle

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1024" height="1024" viewBox="0 0 1024 1024">
+<title>Waxwane app icon</title><desc>A luminous waxing crescent and orbital usage ring on a deep blue background.</desc>
+<defs>
+ <linearGradient id="background-gradient" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#234cba"/><stop offset=".46" stop-color="#111d73"/><stop offset="1" stop-color="#090d3e"/></linearGradient>
+ <radialGradient id="background-light"><stop stop-color="#50c7ff" stop-opacity=".45"/><stop offset="1" stop-color="#4072ff" stop-opacity="0"/></radialGradient>
+ <linearGradient id="moon-gradient" x1=".12" y1=".08" x2=".87" y2=".92"><stop stop-color="#f7ffff"/><stop offset=".42" stop-color="#bcefff"/><stop offset="1" stop-color="#7b9dff"/></linearGradient>
+ <linearGradient id="orbit-gradient" x1=".05" y1=".85" x2=".95" y2=".15"><stop stop-color="#49efd2"/><stop offset=".5" stop-color="#46c9ff"/><stop offset="1" stop-color="#9f88ff"/></linearGradient>
+ <linearGradient id="disc-gradient" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#559fe6" stop-opacity=".32"/><stop offset="1" stop-color="#8e7dff" stop-opacity=".08"/></linearGradient>
+ <filter id="soft-glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="22"/></filter>
+ <filter id="moon-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="13"/></filter>
+</defs>
+<g id="background" inkscape:groupmode="layer" inkscape:label="Background"><rect width="1024" height="1024" fill="url(#background-gradient)"/><ellipse cx="215" cy="115" rx="600" ry="550" fill="url(#background-light)"/></g>
+<g id="ambient-glow" inkscape:groupmode="layer" inkscape:label="Ambient glow"><circle cx="524" cy="497" r="305" fill="#526fff" opacity=".16" filter="url(#soft-glow)"/><ellipse cx="520" cy="795" rx="270" ry="31" fill="#34baff" opacity=".20" filter="url(#soft-glow)"/></g>
+<g id="orbit-track" inkscape:groupmode="layer" inkscape:label="Orbit track"><circle cx="512" cy="498" r="338" fill="none" stroke="#b3cbff" stroke-opacity=".15" stroke-width="15"/></g>
+<g id="orbit-progress" inkscape:groupmode="layer" inkscape:label="Orbit progress"><path d="M 512 160 A 338 338 0 1 1 206 354" fill="none" stroke="#55bcff" stroke-opacity=".35" stroke-width="36" stroke-linecap="round" filter="url(#moon-glow)"/><path d="M 512 160 A 338 338 0 1 1 206 354" fill="none" stroke="url(#orbit-gradient)" stroke-width="20" stroke-linecap="round"/></g>
+<g id="moon-disc" inkscape:groupmode="layer" inkscape:label="Moon shadow"><circle cx="512" cy="498" r="236" fill="url(#disc-gradient)" stroke="#a7d8ff" stroke-opacity=".30" stroke-width="3"/></g>
+<g id="waxing-crescent" inkscape:groupmode="layer" inkscape:label="Waxing crescent"><path d="M 512 262 A 236 236 0 0 1 512 734 C 623 687 678 596 678 498 C 678 400 623 309 512 262 Z" fill="#96ddff" opacity=".65" filter="url(#moon-glow)"/><path d="M 512 262 A 236 236 0 0 1 512 734 C 623 687 678 596 678 498 C 678 400 623 309 512 262 Z" fill="url(#moon-gradient)"/><path d="M 522 267 A 236 236 0 0 1 727 416" fill="none" stroke="#ffffff" stroke-opacity=".7" stroke-width="4" stroke-linecap="round"/></g>
+<g id="accent" inkscape:groupmode="layer" inkscape:label="Orbit accent"><circle cx="206" cy="354" r="6" fill="#e0fff9" opacity=".9"/></g>
+</svg>
