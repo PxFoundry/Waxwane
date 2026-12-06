@@ -35,10 +35,15 @@ private final class SecondaryClaudeActions: ClaudeAccountActions {
 }
 
 private final class SecondaryLoginItem: LoginItemControlling {
-    private let state = Mutex((enabled: false, calls: [Bool]()))
+    private let state: Mutex<(enabled: Bool, calls: [Bool])>
     private let fails: Bool
+    let isAvailable: Bool
 
-    init(fails: Bool = false) { self.fails = fails }
+    init(fails: Bool = false, enabled: Bool = false, available: Bool = true) {
+        self.fails = fails
+        self.isAvailable = available
+        state = Mutex((enabled: enabled, calls: []))
+    }
 
     var calls: [Bool] { state.withLock { $0.calls } }
     var isEnabled: Bool { state.withLock { $0.enabled } }
@@ -96,7 +101,8 @@ private final class GatedHTTP: HTTPFetching {
     }
 
     private func makeSettings(
-        actions: Bool = true, loginFails: Bool = false, threshold: Int = 90
+        actions: Bool = true, loginFails: Bool = false, loginEnabled: Bool = false, loginAvailable: Bool = true,
+        threshold: Int = 90, initial: WaxwaneSettings = WaxwaneSettings()
     ) -> SettingsHarness {
         let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([])])
         let sleeper = FakeSleeper()
@@ -108,10 +114,10 @@ private final class GatedHTTP: HTTPFetching {
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let store = SettingsStore(url: tempURL("settings.json"))
         let claude = SecondaryClaudeActions(threshold: threshold)
-        let loginItem = SecondaryLoginItem(fails: loginFails)
+        let loginItem = SecondaryLoginItem(fails: loginFails, enabled: loginEnabled, available: loginAvailable)
         let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent())
         let model = SettingsViewModel(
-            store: store, initial: WaxwaneSettings(), actions: actions ? claude : nil, autoSwitch: autoSwitch,
+            store: store, initial: initial, actions: actions ? claude : nil, autoSwitch: autoSwitch,
             coordinator: coordinator, codexStore: codexStore, loginItem: loginItem)
         return SettingsHarness(
             model: model, store: store, coordinator: coordinator, autoSwitch: autoSwitch, spawner: spawner,
@@ -122,7 +128,7 @@ private final class GatedHTTP: HTTPFetching {
         let h = makeSettings()
         h.coordinator.start(interval: .sixty)
         await h.sleeper.sleeps.wait(for: 1)
-        await h.model.setRefreshInterval(.thirty)
+        await h.model.setRefreshInterval(.thirty).value
         await h.sleeper.sleeps.wait(for: 2)
         #expect(h.sleeper.durations == [.seconds(60), .seconds(30)])
         #expect(h.model.settings.refreshInterval == .thirty)
@@ -132,22 +138,107 @@ private final class GatedHTTP: HTTPFetching {
 
     @Test func autoSwitchToggleReachesHost() async {
         let h = makeSettings()
-        await h.model.setAutoSwitchEnabled(true)
+        await h.model.setAutoSwitchEnabled(true).value
         #expect(h.autoSwitch.state == .starting || h.autoSwitch.state == .running)
         #expect(await h.store.load().autoSwitchEnabled)
-        await h.model.setAutoSwitchEnabled(false)
+        await h.model.setAutoSwitchEnabled(false).value
         #expect(h.autoSwitch.state == .off)
         #expect(await h.store.load().autoSwitchEnabled == false)
     }
 
     @Test func startAtLoginFailureReverts() async {
-        let h = makeSettings(loginFails: true)
+        let h = makeSettings(loginFails: true, initial: WaxwaneSettings(startAtLogin: true))
         #expect(h.model.settings.startAtLogin)
-        await h.model.setStartAtLogin(false)
+        await h.model.setStartAtLogin(false).value
         #expect(h.loginItem.calls == [false])
         #expect(h.model.settings.startAtLogin)
         #expect(await h.store.load().startAtLogin)
         #expect(h.model.errorMessage == "denied")
+    }
+
+    // MARK: Edits that follow each other quickly (each builds on the one before)
+
+    /// Two edits made before the first has saved both stick, in memory at once and then on disk.
+    @Test func quickEditsCompose() async {
+        let h = makeSettings()
+        h.model.update { $0.displayMode = .remaining }
+        h.model.update { $0.menuBarMode = .perAgent }
+        #expect(h.model.settings.displayMode == .remaining)
+        #expect(h.model.settings.menuBarMode == .perAgent)
+        await h.model.waitForPendingSaves()
+        #expect(h.model.settings.displayMode == .remaining)
+        #expect(h.model.settings.menuBarMode == .perAgent)
+        let saved = await h.store.load()
+        #expect(saved.displayMode == .remaining)
+        #expect(saved.menuBarMode == .perAgent)
+    }
+
+    /// A double-click on the panel's Display toggle toggles twice, wired as the app wires it.
+    @Test func doubleToggleOfTheDisplayModeTogglesTwice() async {
+        let h = makeSettings()
+        let model = h.model
+        let orbit = OrbitViewModel(
+            coordinator: h.coordinator, actions: nil, autoSwitch: h.autoSwitch,
+            settings: { model.settings }, updateSettings: { model.update($0) },
+            claudeSwapState: { nil }, updateAvailable: { nil })
+        orbit.toggleDisplayMode()
+        #expect(model.settings.displayMode == .remaining)
+        orbit.toggleDisplayMode()
+        #expect(model.settings.displayMode == .used)
+        await model.waitForPendingSaves()
+        #expect(await h.store.load().displayMode == .used)
+    }
+
+    /// A refused login item change reverts Start at login only, keeping an edit made meanwhile.
+    @Test func loginItemRevertKeepsAnEditMadeMeanwhile() async {
+        let h = makeSettings(loginFails: true, initial: WaxwaneSettings(startAtLogin: true))
+        h.model.setStartAtLogin(false)
+        h.model.update { $0.notificationsEnabled = false }
+        await h.model.waitForPendingSaves()
+        #expect(h.model.settings.startAtLogin)
+        #expect(h.model.settings.notificationsEnabled == false)
+        let saved = await h.store.load()
+        #expect(saved.startAtLogin)
+        #expect(saved.notificationsEnabled == false)
+    }
+
+    /// Saves run one at a time, so the disk ends up with the last of many quick edits.
+    @Test func manyQuickEditsSaveTheLastOne() async {
+        let h = makeSettings()
+        for interval in [RefreshInterval.thirty, .fiveMinutes, .sixty, .thirty] {
+            h.model.setRefreshInterval(interval)
+            h.model.update { $0.displayMode = $0.displayMode == .used ? .remaining : .used }
+        }
+        await h.model.waitForPendingSaves()
+        let saved = await h.store.load()
+        #expect(saved.refreshInterval == .thirty)
+        #expect(saved.displayMode == .used)
+        #expect(h.model.settings.refreshInterval == .thirty)
+    }
+
+    // MARK: Start at login follows the login item
+
+    /// Opening Settings shows whether Waxwane really starts at login, and saves that.
+    @Test func reloadAdoptsTheLoginItemsState() async {
+        let h = makeSettings(loginEnabled: false, initial: WaxwaneSettings(startAtLogin: true))
+        await h.model.reload()
+        #expect(h.model.settings.startAtLogin == false)
+        await h.model.waitForPendingSaves()
+        #expect(await h.store.load().startAtLogin == false)
+        #expect(h.loginItem.calls.isEmpty)
+
+        let on = makeSettings(loginEnabled: true, initial: WaxwaneSettings(startAtLogin: false))
+        await on.model.reload()
+        #expect(on.model.settings.startAtLogin)
+        #expect(on.loginItem.calls.isEmpty)
+    }
+
+    /// A build that leaves the login item alone keeps the stored preference.
+    @Test func reloadKeepsThePreferenceWhenTheLoginItemIsUnavailable() async {
+        let h = makeSettings(loginEnabled: false, loginAvailable: false, initial: WaxwaneSettings(startAtLogin: true))
+        await h.model.reload()
+        #expect(h.model.settings.startAtLogin)
+        #expect(h.loginItem.calls.isEmpty)
     }
 
     @Test func settingsSaveKeepsUpdateCheckFields() async {
@@ -158,7 +249,7 @@ private final class GatedHTTP: HTTPFetching {
                 locator: FakeLocator(), http: FakeHTTP(#"{"info":{"version":"1.3.0"}}"#)),
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         await status.refresh(force: true)
-        await h.model.setRefreshInterval(.thirty)
+        await h.model.setRefreshInterval(.thirty).value
         let saved = await h.store.load()
         #expect(saved.refreshInterval == .thirty)
         #expect(saved.latestClaudeSwapVersion == "1.3.0")
@@ -176,7 +267,7 @@ private final class GatedHTTP: HTTPFetching {
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         let refresh = Task { await status.refresh(force: true) }
         await http.arrivals.wait(for: 1)
-        await h.model.setRefreshInterval(.fiveMinutes)
+        await h.model.setRefreshInterval(.fiveMinutes).value
         http.release()
         await refresh.value
         let saved = await h.store.load()
@@ -188,11 +279,11 @@ private final class GatedHTTP: HTTPFetching {
 
     @Test func wholeSettingsUpdateSavesAndApplies() async {
         let h = makeSettings()
-        var new = h.model.settings
-        new.autoSwitchEnabled = true
-        new.startAtLogin = false
-        new.displayMode = .remaining
-        await h.model.update(new)
+        await h.model.update {
+            $0.autoSwitchEnabled = true
+            $0.startAtLogin = false
+            $0.displayMode = .remaining
+        }.value
         let saved = await h.store.load()
         #expect(saved.displayMode == .remaining)
         #expect(saved.autoSwitchEnabled)
@@ -202,7 +293,7 @@ private final class GatedHTTP: HTTPFetching {
 
     @Test func startAtLoginSuccessSaves() async {
         let h = makeSettings()
-        await h.model.setStartAtLogin(false)
+        await h.model.setStartAtLogin(false).value
         #expect(h.model.settings.startAtLogin == false)
         #expect(await h.store.load().startAtLogin == false)
         #expect(h.model.errorMessage == nil)
@@ -212,7 +303,7 @@ private final class GatedHTTP: HTTPFetching {
         let h = makeSettings(threshold: 90)
         await h.model.reload()
         #expect(h.model.threshold == 90)
-        await h.model.setAutoSwitchEnabled(true)
+        h.model.setAutoSwitchEnabled(true)
         await h.spawner.spawns.wait(for: 1)
         await h.model.setThreshold(95)
         await h.spawner.spawns.wait(for: 2)

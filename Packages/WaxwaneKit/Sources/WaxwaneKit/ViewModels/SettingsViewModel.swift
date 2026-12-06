@@ -5,9 +5,15 @@ import Observation
 public protocol LoginItemControlling: Sendable {
     func setEnabled(_ on: Bool) throws
     var isEnabled: Bool { get }
+    /// False when this build leaves the login item alone, so `isEnabled` says nothing about it.
+    var isAvailable: Bool { get }
 }
 
-/// What the Settings window shows and changes. Each change is saved through the store, then applied.
+/// What the Settings window shows and changes.
+///
+/// A change applies to `settings`, and takes effect, before the call returns, so changes made in quick
+/// succession build on each other. Saving follows in the background, one save at a time and in order,
+/// so an earlier save never overwrites a later change.
 @MainActor @Observable
 public final class SettingsViewModel {
     /// The auto-switch thresholds claude-swap offers, in percent.
@@ -26,6 +32,8 @@ public final class SettingsViewModel {
     private let coordinator: UsageCoordinator
     private let codexStore: CodexHomeStore
     private let loginItem: any LoginItemControlling
+    /// The most recent save; each save waits for the one before it.
+    @ObservationIgnored private var lastSave: Task<Void, Never>?
 
     public init(
         store: SettingsStore,
@@ -45,59 +53,87 @@ public final class SettingsViewModel {
         self.loginItem = loginItem
     }
 
-    /// Loads the threshold and the Codex homes.
+    /// For the Settings window opening: shows whether Waxwane really starts at login, then loads the
+    /// threshold and the Codex homes.
     public func reload() async {
+        reconcileStartAtLogin()
         threshold = try? await actions?.autoSwitchThreshold()
         codexHomes = await codexStore.homes()
     }
 
     // MARK: Settings
 
-    /// Saves `new`, then applies what changed: the refresh interval, auto-switch and Start at login.
-    /// If the login item can't be changed, that setting goes back to what it was.
-    public func update(_ new: WaxwaneSettings) async {
+    /// Changes the settings with `change`, then applies what changed: the refresh interval, auto-switch
+    /// and Start at login. If the login item can't be changed, Start at login alone goes back to what it
+    /// was. Returns the save that follows, which only tests need to wait for.
+    @discardableResult
+    public func update(_ change: (inout WaxwaneSettings) -> Void) -> Task<Void, Never> {
         errorMessage = nil
         let old = settings
-        settings = new
-        await save()
-        if new.refreshInterval != old.refreshInterval {
-            coordinator.setInterval(new.refreshInterval)
+        change(&settings)
+        if settings.refreshInterval != old.refreshInterval {
+            coordinator.setInterval(settings.refreshInterval)
         }
-        if new.autoSwitchEnabled != old.autoSwitchEnabled {
-            autoSwitch.setEnabled(new.autoSwitchEnabled)
+        if settings.autoSwitchEnabled != old.autoSwitchEnabled {
+            autoSwitch.setEnabled(settings.autoSwitchEnabled)
         }
-        if new.startAtLogin != old.startAtLogin {
+        if settings.startAtLogin != old.startAtLogin {
             do {
-                try loginItem.setEnabled(new.startAtLogin)
+                try loginItem.setEnabled(settings.startAtLogin)
             } catch {
                 settings.startAtLogin = old.startAtLogin
-                await save()
                 errorMessage = userMessage(for: error)
             }
         }
+        return save()
     }
 
-    public func setRefreshInterval(_ interval: RefreshInterval) async {
-        var new = settings
-        new.refreshInterval = interval
-        await update(new)
+    @discardableResult
+    public func setRefreshInterval(_ interval: RefreshInterval) -> Task<Void, Never> {
+        update { $0.refreshInterval = interval }
     }
 
-    public func setAutoSwitchEnabled(_ on: Bool) async {
-        var new = settings
-        new.autoSwitchEnabled = on
-        await update(new)
+    @discardableResult
+    public func setAutoSwitchEnabled(_ on: Bool) -> Task<Void, Never> {
+        update { $0.autoSwitchEnabled = on }
     }
 
-    public func setStartAtLogin(_ on: Bool) async {
-        var new = settings
-        new.startAtLogin = on
-        await update(new)
+    @discardableResult
+    public func setStartAtLogin(_ on: Bool) -> Task<Void, Never> {
+        update { $0.startAtLogin = on }
+    }
+
+    /// Sets Start at login to whether the login item is registered, which can change outside Waxwane,
+    /// as in System Settings. Saved without touching the login item. A build that leaves the login item
+    /// alone (see `LoginItemControlling.isAvailable`) keeps the stored preference.
+    public func reconcileStartAtLogin() {
+        guard loginItem.isAvailable else { return }
+        let registered = loginItem.isEnabled
+        guard registered != settings.startAtLogin else { return }
+        settings.startAtLogin = registered
+        save()
+    }
+
+    /// Returns once every save started so far has finished.
+    func waitForPendingSaves() async {
+        await lastSave?.value
+    }
+
+    /// Saves once the save before it has finished, writing the settings as they are then.
+    @discardableResult
+    private func save() -> Task<Void, Never> {
+        let previous = lastSave
+        let save = Task {
+            await previous?.value
+            await self.write()
+        }
+        lastSave = save
+        return save
     }
 
     /// `ClaudeSwapStatusViewModel` owns the update-check fields, so the store keeps its own values for
     /// them and this copy adopts what was saved.
-    private func save() async {
+    private func write() async {
         let mine = settings
         do {
             let saved = try await store.update { stored in

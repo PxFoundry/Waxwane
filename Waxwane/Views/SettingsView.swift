@@ -55,15 +55,11 @@ struct SettingsView: View {
 
     private func name(_ home: CodexHome) -> String { home.displayName ?? "Codex account" }
 
-    /// A binding to one field of the settings, saved through `update`.
+    /// A binding to one field of the settings, changed through `update`, which applies it at once.
     private func binding<Value>(_ keyPath: WritableKeyPath<WaxwaneSettings, Value>) -> Binding<Value> {
         Binding(
             get: { model.settings[keyPath: keyPath] },
-            set: { value in
-                var new = model.settings
-                new[keyPath: keyPath] = value
-                Task { await model.update(new) }
-            })
+            set: { value in model.update { $0[keyPath: keyPath] = value } })
     }
 
     // MARK: Sections
@@ -88,10 +84,7 @@ struct SettingsView: View {
 
     private var refreshSection: some View {
         Section("Refresh") {
-            Picker("Refresh every", selection: Binding(
-                get: { model.settings.refreshInterval },
-                set: { value in Task { await model.setRefreshInterval(value) } })
-            ) {
+            Picker("Refresh every", selection: binding(\.refreshInterval)) {
                 Text("30 seconds").tag(RefreshInterval.thirty)
                 Text("60 seconds").tag(RefreshInterval.sixty)
                 Text("5 minutes").tag(RefreshInterval.fiveMinutes)
@@ -101,9 +94,7 @@ struct SettingsView: View {
 
     private var autoSwitchSection: some View {
         Section("Auto-switch") {
-            Toggle("Switch accounts automatically", isOn: Binding(
-                get: { model.settings.autoSwitchEnabled },
-                set: { value in Task { await model.setAutoSwitchEnabled(value) } }))
+            Toggle("Switch accounts automatically", isOn: binding(\.autoSwitchEnabled))
             Picker("Threshold", selection: Binding(
                 get: { model.threshold ?? SettingsViewModel.thresholds[1] },
                 set: { value in Task { await model.setThreshold(value) } })
@@ -116,9 +107,7 @@ struct SettingsView: View {
 
     private var generalSection: some View {
         Section("General") {
-            Toggle("Start at login", isOn: Binding(
-                get: { model.settings.startAtLogin },
-                set: { value in Task { await model.setStartAtLogin(value) } }))
+            Toggle("Start at login", isOn: binding(\.startAtLogin))
             Toggle("Notifications", isOn: binding(\.notificationsEnabled))
         }
     }
@@ -147,13 +136,7 @@ struct SettingsView: View {
         Section("Advanced") {
             ForEach(Tool.allCases, id: \.self) { tool in
                 ExecutableOverrideField(tool: tool, saved: model.settings.executableOverrides[tool.rawValue] ?? "") { path in
-                    var new = model.settings
-                    if path.isEmpty {
-                        new.executableOverrides[tool.rawValue] = nil
-                    } else {
-                        new.executableOverrides[tool.rawValue] = path
-                    }
-                    Task { await model.update(new) }
+                    model.update { $0.executableOverrides[tool.rawValue] = path.isEmpty ? nil : path }
                 }
             }
         }

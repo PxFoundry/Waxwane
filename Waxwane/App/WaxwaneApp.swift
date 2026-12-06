@@ -67,7 +67,7 @@ private struct MenuBarPanel: View {
         return LegacyHandoverPrompt(
             isBusy: environment.claudeSwapStatus.busy,
             turnOff: { Task { await environment.turnOffLegacyMenuBar() } },
-            notNow: { Task { await environment.dismissLegacyHandover() } })
+            notNow: environment.dismissLegacyHandover)
     }
 
     /// Windows opened from a menu bar app come to the front only once the app is active (spec D7).

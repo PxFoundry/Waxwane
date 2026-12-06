@@ -4,6 +4,8 @@ import WaxwaneKit
 
 /// Start at login, through `SMAppService.mainApp`.
 struct LoginItem: LoginItemControlling {
+    var isAvailable: Bool { Self.isActive }
+
     var isEnabled: Bool {
         guard Self.isActive else { return false }
         return SMAppService.mainApp.status == .enabled

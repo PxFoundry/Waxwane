@@ -12,7 +12,7 @@ public final class OrbitViewModel {
     private let actions: (any ClaudeAccountActions)?
     private let autoSwitch: AutoSwitchHost
     private let settings: @MainActor () -> WaxwaneSettings
-    private let updateSettings: @MainActor (WaxwaneSettings) -> Void
+    private let updateSettings: @MainActor ((inout WaxwaneSettings) -> Void) -> Void
     private let claudeSwapState: @MainActor () -> ClaudeSwapInstallState?
     private let updateAvailable: @MainActor () -> String?
     private let now: () -> Date
@@ -24,7 +24,8 @@ public final class OrbitViewModel {
         actions: (any ClaudeAccountActions)?,
         autoSwitch: AutoSwitchHost,
         settings: @escaping @MainActor () -> WaxwaneSettings,
-        updateSettings: @escaping @MainActor (WaxwaneSettings) -> Void,
+        /// Applies a change to the settings; changes made in quick succession must build on each other.
+        updateSettings: @escaping @MainActor ((inout WaxwaneSettings) -> Void) -> Void,
         claudeSwapState: @escaping @MainActor () -> ClaudeSwapInstallState?,
         updateAvailable: @escaping @MainActor () -> String?,
         now: @escaping () -> Date = Date.init
@@ -91,10 +92,9 @@ public final class OrbitViewModel {
 
     // MARK: Actions
 
+    /// Toggles from the display mode the change finds, so two quick toggles toggle twice.
     public func toggleDisplayMode() {
-        var settings = settings()
-        settings.displayMode = settings.displayMode == .used ? .remaining : .used
-        updateSettings(settings)
+        updateSettings { $0.displayMode = $0.displayMode == .used ? .remaining : .used }
     }
 
     public func switchTo(_ id: AccountID) async {

@@ -103,7 +103,10 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
             actions: actions ? RecordingClaudeActions(log: log, failure: failure) : nil,
             autoSwitch: autoSwitch,
             settings: { store.settings },
-            updateSettings: { store.settings = $0; store.saves.append($0) },
+            updateSettings: { change in
+                change(&store.settings)
+                store.saves.append(store.settings)
+            },
             claudeSwapState: { .installed(version: "1.2.0") },
             updateAvailable: { nil },
             now: { clock.now() })
@@ -309,8 +312,9 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
 
         let stopped = await makeHarness(locator: FakeLocator(found: false))
         stopped.autoSwitch.setEnabled(true)
-        for await state in Observations({ stopped.autoSwitch.state }) where state == .stopped(reason: "cswap not found") {
-            break
+        // Any stop is attention, whatever its reason says.
+        for await state in Observations({ stopped.autoSwitch.state }) {
+            if case .stopped = state { break }
         }
         #expect(stopped.model.statusLine?.isAttention == true)
         #expect(stopped.model.menuBar.attention)

@@ -92,7 +92,7 @@ public enum PreviewFixtures {
             actions: nil,
             autoSwitch: autoSwitch,
             settings: { settings.value },
-            updateSettings: { settings.value = $0 },
+            updateSettings: { $0(&settings.value) },
             claudeSwapState: { .installed(version: "1.0.0") },
             updateAvailable: { nil },
             now: { now })

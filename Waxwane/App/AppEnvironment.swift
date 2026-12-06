@@ -116,7 +116,7 @@ import WaxwaneKit
             actions: claude,
             autoSwitch: autoSwitch,
             settings: { settings.settings },
-            updateSettings: { new in Task { await settings.update(new) } },
+            updateSettings: { settings.update($0) },
             claudeSwapState: { claudeSwapStatus.installState },
             updateAvailable: { claudeSwapStatus.updateAvailable })
         self.addAccount = AddAccountViewModel(actions: claude, enroller: enroller, coordinator: coordinator)
@@ -150,6 +150,8 @@ import WaxwaneKit
                 stored.hasCompletedFirstLaunch = true
             }
         }
+        // Start at login shows whether Waxwane is registered, which System Settings can change.
+        settings.reconcileStartAtLogin()
         await coordinator.loadCached()
         coordinator.start(interval: settings.settings.refreshInterval)
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
@@ -198,10 +200,8 @@ import WaxwaneKit
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
     }
 
-    func dismissLegacyHandover() async {
-        var new = settings.settings
-        new.legacyHandoverDismissed = true
-        await settings.update(new)
+    func dismissLegacyHandover() {
+        settings.update { $0.legacyHandoverDismissed = true }
     }
 
     // MARK: Executable overrides
