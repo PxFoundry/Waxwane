@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var renaming: CodexHome?
     @State private var renameText = ""
 
+    private let about = AboutFooterModel(infoDictionary: Bundle.main.infoDictionary)
+
     var body: some View {
         Form {
             menuBarSection
@@ -32,6 +34,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) { aboutFooter }
         .background(Theme.panelBackground)
         .preferredColorScheme(.dark)
         .frame(width: 480, height: 640)
@@ -159,6 +162,23 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// Pinned under the form, so it stays at the bottom of the window while the settings scroll.
+    private var aboutFooter: some View {
+        VStack(spacing: 3) {
+            if let version = about.versionText {
+                Text(version)
+            }
+            Text(about.credit)
+                .tint(Theme.accent)
+        }
+        .font(Theme.caption)
+        .foregroundStyle(Theme.textTertiary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(Theme.panelBackground)
+        .overlay(alignment: .top) { Theme.divider.frame(height: 1) }
     }
 
     private var advancedSection: some View {
