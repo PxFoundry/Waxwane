@@ -56,4 +56,9 @@ public final class AppUpdateStatus {
         automaticallyChecks = on
         applyAutomaticallyChecks(on)
     }
+
+    /// The updater changed the setting itself, so the toggle shows the new value.
+    public func updaterChangedAutomaticChecks(_ on: Bool) {
+        automaticallyChecks = on
+    }
 }

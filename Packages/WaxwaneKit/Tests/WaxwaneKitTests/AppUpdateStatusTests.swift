@@ -69,4 +69,15 @@ import Testing
         #expect(disabled.automaticallyChecks == true)
         #expect(disabledCalls.toggles.isEmpty)
     }
+
+    /// When the updater changes the setting itself, the toggle follows without sending it back.
+    @Test func automaticChecksFollowTheUpdater() {
+        let calls = UpdaterCalls()
+        let s = status(automaticallyChecks: true, calls: calls)
+        s.updaterChangedAutomaticChecks(false)
+        #expect(s.automaticallyChecks == false)
+        s.updaterChangedAutomaticChecks(true)
+        #expect(s.automaticallyChecks == true)
+        #expect(calls.toggles.isEmpty)
+    }
 }

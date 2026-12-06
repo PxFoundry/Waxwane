@@ -7,7 +7,7 @@ packages:
     path: Packages/WaxwaneKit
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    from: 2.10.1
+    exactVersion: 2.10.1
 targets:
   Waxwane:
     type: application

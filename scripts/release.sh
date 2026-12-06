@@ -7,7 +7,8 @@
 #
 # --dry-run    Build, sign, package and write the appcast into build/release/<version>/, but don't
 #              notarize, commit, tag, push or publish.
-# --build      Use this build number instead of the one after the latest release's (for testing).
+# --build      Use this build number instead of the one after the latest release's (for testing;
+#              a real release only takes one higher than the latest release's).
 # --notes-file Release notes (Markdown) for Sparkle's update window and GitHub; without it, they list
 #              the commits since the latest release.
 
@@ -114,6 +115,36 @@ publish_github() {
         || die "main and v$version are pushed, but the GitHub release wasn't created, so installed copies won't see it yet. Finish it with: $(gh_release_command "$@")"
 }
 
+# Prints the build number for this release: the latest release's CURRENT_PROJECT_VERSION plus one,
+# 1 with no earlier release, or the --build override.
+next_build() {
+    local latest_tag="$1" override="$2" real="$3" previous=""
+    if [[ -n "$latest_tag" ]]; then
+        previous="$(git show "$latest_tag:project.yml" | sed -n 's/^ *CURRENT_PROJECT_VERSION: *//p' | head -1)"
+        [[ "$previous" =~ ^[0-9]+$ || -n "$override" ]] \
+            || die "couldn't read CURRENT_PROJECT_VERSION from project.yml at $latest_tag; pass --build"
+    fi
+    # Sparkle only offers a higher build, so a real release with a lower one would reach nobody.
+    if [[ -n "$override" && "$real" == true && "$previous" =~ ^[0-9]+$ ]] && ((override <= previous)); then
+        die "--build $override isn't higher than $latest_tag's build $previous, so installed copies would never be offered it"
+    fi
+    if [[ -n "$override" ]]; then
+        echo "$override"
+    elif [[ -n "$previous" ]]; then
+        echo $((previous + 1))
+    else
+        echo 1
+    fi
+}
+
+# Asks before publishing; anything but "y" stops with nothing published.
+confirm_publish() {
+    local version="$1" out="$2" answer=""
+    # With no terminal, read hits the end of its input; that's a "no", not an error.
+    read -r -p "Publish Waxwane $version to GitHub? [y/N] " answer || answer=""
+    [[ "$answer" == "y" ]] || { echo "Not published. The build is in $out."; return 1; }
+}
+
 # The tests load the functions above and stop here.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
@@ -156,14 +187,10 @@ if [[ -n "$latest_tag" ]]; then
     [[ "$latest" != "$version" && "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -1)" == "$version" ]] \
         || die "$version isn't newer than the latest release, $latest"
     git rev-parse -q --verify "refs/tags/v$version" >/dev/null && die "tag v$version already exists"
-    previous_build="$(git show "$latest_tag:project.yml" | sed -n 's/^ *CURRENT_PROJECT_VERSION: *//p' | head -1)"
-    [[ "$previous_build" =~ ^[0-9]+$ || -n "$build_override" ]] \
-        || die "couldn't read CURRENT_PROJECT_VERSION from project.yml at $latest_tag; pass --build"
-    build=$((${previous_build:-0} + 1))
-else
-    build=1
 fi
-[[ -n "$build_override" ]] && build="$build_override"
+real_run=true
+$dry_run && real_run=false
+build="$(next_build "$latest_tag" "$build_override" "$real_run")"
 echo "Waxwane $version, build $build (latest release: ${latest_tag:-none})"
 
 step "Checking tools"
@@ -306,8 +333,7 @@ if $dry_run; then
 fi
 
 echo
-read -r -p "Publish Waxwane $version to GitHub? [y/N] " answer
-[[ "$answer" == "y" ]] || { echo "Not published. The build is in $out."; exit 0; }
+confirm_publish "$version" "$out" || exit 0
 
 step "Committing and tagging"
 commit_release "$version" "$build"

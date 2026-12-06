@@ -96,7 +96,7 @@ Installed copies pick it up at their next daily check, or straight away with **S
   - The version looks like `1.2.3` and is newer than the latest `v*` tag.
   - A real run is on a clean `main` that matches `origin/main`.
   - The Developer ID certificate, the notarization login and `gh` are all set up.
-- **The build number** is the latest release's `CURRENT_PROJECT_VERSION` plus one, or 1 for the first release. Sparkle compares build numbers, so each release must have a higher one. `--build <n>` overrides it, for testing only.
+- **The build number** is the latest release's `CURRENT_PROJECT_VERSION` plus one, or 1 for the first release. Sparkle compares build numbers, so each release must have a higher one. `--build <n>` overrides it, for testing. A real release refuses a build number that isn't higher than the latest release's, since installed copies would never be offered it.
 - **The tests** must pass: the WaxwaneKit tests, and `scripts/tests/release-tests.sh`. The second set covers the steps a dry run never reaches (notarizing, committing, tagging, pushing and publishing) using stand-ins for `xcrun`, `gh` and `generate_keys`. Run it by itself with `bash scripts/tests/release-tests.sh`.
 - **The Sparkle key:** the key in your Keychain must match `SUPublicEDKey` in the app, or installed copies would download the update and refuse to install it. Dry runs check this too.
 - **Signing:** the exported app passes `codesign --verify --deep --strict`.

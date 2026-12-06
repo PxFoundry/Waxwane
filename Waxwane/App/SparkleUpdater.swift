@@ -12,6 +12,7 @@ final class SparkleUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     private(set) var status: AppUpdateStatus!
     private var controller: SPUStandardUpdaterController!
     private var canCheckObservation: NSKeyValueObservation?
+    private var automaticChecksObservation: NSKeyValueObservation?
 
     /// Release builds check for updates. Debug builds would offer to replace themselves with the
     /// release, so they only do when launched with `-WaxwaneEnableUpdates YES`.
@@ -26,8 +27,9 @@ final class SparkleUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     override init() {
         super.init()
         let enabled = Self.isEnabled
+        // Started below, once `status` exists for the delegate methods to update.
         let controller = SPUStandardUpdaterController(
-            startingUpdater: enabled, updaterDelegate: self, userDriverDelegate: self)
+            startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         self.controller = controller
         let updater = controller.updater
         status = AppUpdateStatus(
@@ -41,6 +43,19 @@ final class SparkleUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
             setAutomaticallyChecks: { updater.automaticallyChecksForUpdates = $0 })
         canCheckObservation = updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor in self?.updateBusy() }
+        }
+        automaticChecksObservation = updater.observe(\.automaticallyChecksForUpdates, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.updateAutomaticChecks() }
+        }
+        if enabled {
+            controller.startUpdater()
+        }
+    }
+
+    private func updateAutomaticChecks() {
+        let on = controller.updater.automaticallyChecksForUpdates
+        if status.automaticallyChecks != on {
+            status.updaterChangedAutomaticChecks(on)
         }
     }
 

@@ -252,6 +252,69 @@ else
     not_ok "publish_github: a failed release prints the command that finishes it" "status $status: $output"
 fi
 
+# MARK: next_build
+
+repo="$(make_repo 0.1.0 1)"
+run bash -c "cd '$repo' && source '$repo_root/scripts/release.sh' && next_build '' '' true"
+if ((status == 0)) && [[ "$output" == "1" ]]; then
+    ok "next_build: the first release is build 1"
+else
+    not_ok "next_build: the first release is build 1" "status $status: $output"
+fi
+
+repo="$(make_repo 0.1.0 3)"
+git -C "$repo" tag -a v0.1.0 -m "Waxwane 0.1.0"
+run bash -c "cd '$repo' && source '$repo_root/scripts/release.sh' && next_build v0.1.0 '' true"
+if ((status == 0)) && [[ "$output" == "4" ]]; then
+    ok "next_build: the next release is one more than the latest release's build"
+else
+    not_ok "next_build: the next release is one more than the latest release's build" "status $status: $output"
+fi
+
+run bash -c "cd '$repo' && source '$repo_root/scripts/release.sh' && next_build v0.1.0 3 true"
+if ((status != 0)) && [[ "$output" == *"release: "* && "$output" != *$'\n'3 ]]; then
+    ok "next_build: a real release refuses a --build that isn't higher than the latest release's"
+else
+    not_ok "next_build: a real release refuses a --build that isn't higher than the latest release's" "status $status: $output"
+fi
+
+run bash -c "cd '$repo' && source '$repo_root/scripts/release.sh' && next_build v0.1.0 5 true"
+if ((status == 0)) && [[ "$output" == "5" ]]; then
+    ok "next_build: a real release takes a higher --build"
+else
+    not_ok "next_build: a real release takes a higher --build" "status $status: $output"
+fi
+
+run bash -c "cd '$repo' && source '$repo_root/scripts/release.sh' && next_build v0.1.0 2 false"
+if ((status == 0)) && [[ "$output" == "2" ]]; then
+    ok "next_build: a dry run takes any --build"
+else
+    not_ok "next_build: a dry run takes any --build" "status $status: $output"
+fi
+
+# MARK: confirm_publish
+
+run confirm_publish 0.2.0 build/release/0.2.0 <<<"y"
+if ((status == 0)); then
+    ok "confirm_publish: y publishes"
+else
+    not_ok "confirm_publish: y publishes" "status $status: $output"
+fi
+
+run confirm_publish 0.2.0 build/release/0.2.0 <<<"n"
+if ((status != 0)) && [[ "$output" == *"Not published. The build is in build/release/0.2.0."* ]]; then
+    ok "confirm_publish: anything else stops and says so"
+else
+    not_ok "confirm_publish: anything else stops and says so" "status $status: $output"
+fi
+
+run confirm_publish 0.2.0 build/release/0.2.0 </dev/null
+if ((status != 0)) && [[ "$output" == *"Not published"* ]]; then
+    ok "confirm_publish: no answer at all (no terminal) stops and says so"
+else
+    not_ok "confirm_publish: no answer at all (no terminal) stops and says so" "status $status: $output"
+fi
+
 echo
 echo "$passed passed, $failed failed"
 ((failed == 0))
