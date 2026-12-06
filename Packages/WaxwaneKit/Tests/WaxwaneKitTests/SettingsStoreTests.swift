@@ -3,9 +3,11 @@ import Testing
 @testable import WaxwaneKit
 
 @Suite struct SettingsStoreTests {
+    /// Removes each test's directories when the test ends.
+    private let temporary = TemporaryDirectories("waxwane-store")
+
     private func makeStore() -> SettingsStore {
-        let dir = FileManager.default.temporaryDirectory.appending(path: "waxwane-store-\(UUID().uuidString)")
-        return SettingsStore(url: dir.appending(path: "settings.json"))
+        SettingsStore(url: temporary.path().appending(path: "settings.json"))
     }
 
     @Test func updateMutatesOnlyTheGivenFieldsAndPersists() async throws {

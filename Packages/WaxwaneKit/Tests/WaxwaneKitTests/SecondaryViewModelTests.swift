@@ -106,10 +106,6 @@ private func secondaryAccount(_ agent: Agent, _ id: AccountID, email: String?) -
     Account(id: id, agent: agent, displayName: email ?? "x", email: email)
 }
 
-private func tempURL(_ name: String) -> URL {
-    FileManager.default.temporaryDirectory.appending(path: "waxwane-secondary-\(UUID().uuidString)/\(name)")
-}
-
 private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-switch: on"
 private let secondaryLegacyOff = "Menu bar service is not installed."
 
@@ -161,6 +157,14 @@ private final class GatedHTTP: HTTPFetching {
 
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct SecondaryViewModelTests {
+    /// Removes each test's directories when the test ends.
+    private let temporary = TemporaryDirectories("waxwane-secondary")
+
+    /// `name` in a new directory of its own.
+    private func tempURL(_ name: String) -> URL {
+        temporary.path().appending(path: name)
+    }
+
     // MARK: Settings
 
     private struct SettingsHarness {
@@ -177,7 +181,7 @@ private final class GatedHTTP: HTTPFetching {
     }
 
     private func makeSettings(
-        actions: Bool = true, loginFails: Bool = false, loginEnabled: Bool = false, loginAvailable: Bool = true,
+        actions: Bool = true, loginFails: Bool = false, loginEnabled: Bool? = nil, loginAvailable: Bool = true,
         loginAwaitingApproval: Bool = false, approvalOnRegister: Bool = false,
         threshold: Int = 90, initial: WaxwaneSettings = WaxwaneSettings(), store: SettingsStore? = nil
     ) -> SettingsHarness {
@@ -191,8 +195,9 @@ private final class GatedHTTP: HTTPFetching {
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let store = store ?? SettingsStore(url: tempURL("settings.json"))
         let claude = SecondaryClaudeActions(threshold: threshold)
+        // Registered as the settings say unless a test says otherwise, so `reload()` has nothing to save.
         let loginItem = SecondaryLoginItem(
-            fails: loginFails, enabled: loginEnabled, available: loginAvailable,
+            fails: loginFails, enabled: loginEnabled ?? initial.startAtLogin, available: loginAvailable,
             awaitingApproval: loginAwaitingApproval, approvalOnRegister: approvalOnRegister)
         let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent())
         let model = SettingsViewModel(
@@ -326,7 +331,8 @@ private final class GatedHTTP: HTTPFetching {
 
     /// A login item waiting for approval stays on, says so, and isn't registered again.
     @Test func loginItemAwaitingApprovalIsShownAndKeptOn() async {
-        let h = makeSettings(loginAwaitingApproval: true, initial: WaxwaneSettings(startAtLogin: true))
+        let h = makeSettings(
+            loginEnabled: false, loginAwaitingApproval: true, initial: WaxwaneSettings(startAtLogin: true))
         await h.model.reload()
         #expect(h.model.settings.startAtLogin)
         #expect(h.model.loginItemNeedsApproval)
@@ -437,7 +443,7 @@ private final class GatedHTTP: HTTPFetching {
         let h = makeSettings(threshold: 90)
         await h.model.reload()
         #expect(h.model.threshold == 90)
-        h.model.setAutoSwitchEnabled(true)
+        await h.model.setAutoSwitchEnabled(true).value
         await h.spawner.spawns.wait(for: 1)
         await h.model.setThreshold(95)
         await h.spawner.spawns.wait(for: 2)

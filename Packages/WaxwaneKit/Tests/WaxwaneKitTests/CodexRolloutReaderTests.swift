@@ -5,10 +5,11 @@ import Testing
 @Suite struct CodexRolloutReaderTests {
     private static let base = Date(timeIntervalSince1970: 1_796_000_000)
 
+    /// Removes each test's sessions directories when the test ends.
+    private let temporary = TemporaryDirectories("waxwane-rollout")
+
     private func makeSessions() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "waxwane-rollout-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+        try temporary.make()
     }
 
     private static func record(used: Double) -> String {

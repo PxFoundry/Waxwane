@@ -9,10 +9,11 @@ import Testing
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
+    /// Removes each test's roots when the test ends.
+    private let temporary = TemporaryDirectories("waxwane-provider")
+
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "waxwane-provider-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+        try temporary.make()
     }
 
     /// Copies the rollout fixture into a sessions directory with a known modification date.

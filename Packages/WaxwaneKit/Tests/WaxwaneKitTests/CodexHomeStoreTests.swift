@@ -3,10 +3,11 @@ import Testing
 @testable import WaxwaneKit
 
 @Suite struct CodexHomeStoreTests {
+    /// Removes each test's roots when the test ends.
+    private let temporary = TemporaryDirectories("waxwane-store")
+
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "waxwane-store-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+        try temporary.make()
     }
 
     @Test func mainAlwaysFirst() async throws {
