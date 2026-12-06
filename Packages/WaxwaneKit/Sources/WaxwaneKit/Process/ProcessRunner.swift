@@ -5,7 +5,8 @@ import Synchronization
 ///
 /// `Process` starts each child as the leader of a new process group. `run()` relies on that: a timeout
 /// or cancellation signals the whole group, so grandchildren stop too. `terminate()` on a spawned
-/// process stops the child the way `Process.terminate()` does.
+/// process stops the child the way `Process.terminate()` does, or, once the child itself has exited,
+/// signals the group it led.
 public struct ProcessRunner: ProcessRunning, ProcessSpawning {
     /// After the deadline, how long output may keep arriving from a child that has already exited.
     /// Output held open longer than this belongs to a grandchild, and the run times out.
@@ -13,13 +14,19 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
 
     /// Waits out a run's timeout; tests replace it to fire the watchdog at a chosen moment.
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let signals: ChildSignals
 
     public init() {
         self.init(sleep: { try await Task.sleep(for: $0) })
     }
 
-    init(sleep: @escaping @Sendable (Duration) async throws -> Void) {
+    init(
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        killGrace: Duration = .seconds(2),
+        signalGroup: @escaping @Sendable (pid_t, Int32) -> Void = { killpg($0, $1) }
+    ) {
         self.sleep = sleep
+        signals = ChildSignals(killGrace: killGrace, signalGroup: signalGroup)
     }
 
     public func run(_ command: Command) async throws -> ProcessResult {
@@ -33,7 +40,7 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
     }
 
     public func spawn(_ command: Command) throws -> any SpawnedProcess {
-        try LineProcess(command)
+        try LineProcess(command, signals: signals)
     }
 
     private func run(_ command: Command, lines: (@Sendable (String) -> Void)?) async throws -> ProcessResult {
@@ -41,7 +48,8 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
         let stderr = Pipe()
         let stdin = command.stdin.map { _ in Pipe() }
         let child = Child(
-            command, stdin: stdin ?? FileHandle.nullDevice, stdout: stdout, stderr: stderr, stopsProcessGroup: true)
+            command, stdin: stdin ?? FileHandle.nullDevice, stdout: stdout, stderr: stderr, stopsProcessGroup: true,
+            signals: signals)
         try child.launch()
 
         // Read both streams and write stdin concurrently, so a child that fills one pipe while we're
@@ -80,6 +88,8 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
             abort()
         }
         watchdog.cancel()
+        // Nothing in the group outlived the run, so a SIGKILL still pending from `stop()` is dropped.
+        child.forgetGroupIfEmpty()
         guard outcome.complete() else { throw WaxwaneError.timeout }
         try Task.checkCancellation()
         return result
@@ -197,12 +207,13 @@ private final class LineProcess: SpawnedProcess {
     private let child: Child
     private let input: PipeWriter
 
-    init(_ command: Command) throws {
+    init(_ command: Command, signals: ChildSignals) throws {
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         // stderr is discarded so a chatty child can't block on a full, unread pipe.
         let child = Child(
-            command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice, stopsProcessGroup: false)
+            command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice, stopsProcessGroup: false,
+            signals: signals)
         try child.launch()
         // Nothing from here on throws, so a launched child always has an owner to stop it.
         self.child = child
@@ -238,10 +249,12 @@ private final class LineProcess: SpawnedProcess {
         await child.waitForExit()
     }
 
-    /// Reads as data arrives, without holding a thread, and yields each complete line.
+    /// Reads as data arrives, without holding a thread, and yields each complete line. Once nobody is
+    /// reading, the pipe is closed, so a child that keeps writing learns of it.
     private static func lines(from handle: FileHandle) -> AsyncStream<String> {
         let (stream, continuation) = AsyncStream.makeStream(of: String.self)
         let channel = PipeReader.channel(reading: handle)
+        continuation.onTermination = { _ in channel.close(flags: .stop) }
         let splitter = Mutex(LineSplitter())
         let queue = DispatchQueue(label: "app.pxfoundry.waxwane.spawned-output")
         channel.read(offset: 0, length: Int.max, queue: queue) { done, chunk, _ in
@@ -258,28 +271,34 @@ private final class LineProcess: SpawnedProcess {
     }
 }
 
+/// How a child is signalled when stopped: the grace period before SIGKILL, and how a process group
+/// is signalled, which tests replace to record the signals.
+struct ChildSignals: Sendable {
+    var killGrace: Duration
+    var signalGroup: @Sendable (pid_t, Int32) -> Void
+}
+
 /// Owns one `Process` and its exit status.
 ///
 /// `Process` isn't `Sendable`; after launch this only calls its thread-safe
 /// members (`terminate`, `isRunning`, `processIdentifier`).
 private final class Child: @unchecked Sendable {
-    /// How long a child has to exit after SIGTERM before it gets SIGKILL.
-    private static let killGrace: TimeInterval = 2
-
     private let process = Process()
     private let command: Command
     private let stopsProcessGroup: Bool
+    private let signals: ChildSignals
     private let exit = Promise<Int32>()
-    /// The child's process group, once launched, when `stop()` signals the whole group.
+    /// The process group the child leads, once launched; nil if it leads none, or once the group has gone.
     private let group = Mutex<pid_t?>(nil)
 
     /// `stdin`, `stdout` and `stderr` are each a `Pipe` or a `FileHandle`.
     ///
-    /// - Parameter stopsProcessGroup: Whether `stop()` signals the child's whole process group,
-    ///   grandchildren included, rather than the child alone.
-    init(_ command: Command, stdin: Any, stdout: Any, stderr: Any, stopsProcessGroup: Bool) {
+    /// - Parameter stopsProcessGroup: Whether `stop()` always signals the child's whole process group,
+    ///   grandchildren included. Otherwise it signals the child, or its group once the child has exited.
+    init(_ command: Command, stdin: Any, stdout: Any, stderr: Any, stopsProcessGroup: Bool, signals: ChildSignals) {
         self.command = command
         self.stopsProcessGroup = stopsProcessGroup
+        self.signals = signals
         process.executableURL = command.executable
         process.arguments = command.arguments
         process.environment = command.environment
@@ -302,9 +321,9 @@ private final class Child: @unchecked Sendable {
         } catch {
             throw WaxwaneError.commandFailed(command: name, message: error.localizedDescription)
         }
-        guard stopsProcessGroup else { return }
         // `Process` makes the child a group leader. A child that has already exited and been reaped
-        // can't be asked, but its group, if any members remain, still has its pid as its id.
+        // can't be asked, but its group, if any members remain, still has its pid as its id. Waxwane's
+        // own group is never taken for the child's.
         let pid = process.processIdentifier
         let observed = getpgid(pid)
         if observed == pid || (observed == -1 && errno == ESRCH), pid != getpgrp() {
@@ -314,25 +333,38 @@ private final class Child: @unchecked Sendable {
 
     /// Sends SIGTERM, then SIGKILL to anything still running after a grace period.
     func stop() {
-        if let group = group.withLock({ $0 }) {
-            // The group outlives its leader while grandchildren remain, so it's signalled even if the
-            // child itself has exited.
-            killpg(group, SIGTERM)
-            DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
-                killpg(group, SIGKILL)
+        if !stopsProcessGroup, process.isRunning {
+            process.terminate()
+            let pid = process.processIdentifier
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds(signals.killGrace)) { [self] in
+                if process.isRunning { kill(pid, SIGKILL) }
             }
             return
         }
-        guard process.isRunning else { return }
-        process.terminate()
-        let pid = process.processIdentifier
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) { [self] in
-            if process.isRunning { kill(pid, SIGKILL) }
+        // The group outlives its leader while grandchildren remain, so it's signalled even if the
+        // child itself has exited.
+        guard let group = group.withLock({ $0 }) else { return }
+        signals.signalGroup(group, SIGTERM)
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds(signals.killGrace)) { [self] in
+            // Skipped once the group is known to have gone, so its id can't have been reused by then.
+            if self.group.withLock({ $0 }) == group { signals.signalGroup(group, SIGKILL) }
+        }
+    }
+
+    /// Forgets the process group once the child has exited and no member of its group is left.
+    func forgetGroupIfEmpty() {
+        guard hasExited else { return }
+        group.withLock { group in
+            if let id = group, killpg(id, 0) == -1, errno == ESRCH { group = nil }
         }
     }
 
     func waitForExit() async -> Int32 {
         await exit.value()
+    }
+
+    private func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
 }
 

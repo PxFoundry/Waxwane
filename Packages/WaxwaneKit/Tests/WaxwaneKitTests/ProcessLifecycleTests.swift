@@ -5,7 +5,7 @@ import Testing
 
 /// How `ProcessRunner` starts, stops and talks to real child processes. Every process signalled here
 /// is one these tests started, directly or through a shell they started.
-@Suite struct ProcessLifecycleTests {
+@Suite(.timeLimit(.minutes(1))) struct ProcessLifecycleTests {
     private static let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
 
     private func sh(_ script: String, stdin: Data? = nil, timeout: Duration = .seconds(30)) -> Command {
@@ -19,6 +19,21 @@ import Testing
             .appending(path: "waxwane-process-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    private func remove(_ directory: URL) {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Whether `process` exits within `limit`.
+    private func exits(_ process: any SpawnedProcess, within limit: Duration) async -> Bool {
+        let exited = Mutex(false)
+        let waiter = Task {
+            _ = await process.waitForExit()
+            exited.withLock { $0 = true }
+        }
+        defer { waiter.cancel() }
+        return await waitUntil(limit) { exited.withLock { $0 } }
     }
 
     /// The pid a test script wrote to `url`, if it has written it.
@@ -61,8 +76,8 @@ import Testing
     /// child's real exit wins.
     @Test func runReportsAnExitThatBeatsTheWatchdog() async throws {
         let runner = ProcessRunner(sleep: { _ in
-            // Ignores cancellation, so the watchdog always fires, after the child has exited.
-            try? await Task.sleep(for: .milliseconds(300))
+            // Ignores cancellation, so the watchdog always fires, well after the child has exited.
+            try? await Task.sleep(for: .seconds(2))
         })
         let result = try await runner.run(sh("echo done"))
         #expect(result.stdoutText == "done\n")
@@ -78,7 +93,9 @@ import Testing
 
     /// The child exits at once, leaving a grandchild holding its output open; the timeout stops the grandchild.
     @Test func runTimeoutStopsGrandchildrenHoldingTheOutput() async throws {
-        let grandchildFile = try temporaryDirectory().appending(path: "grandchild")
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
         await #expect(throws: WaxwaneError.timeout) {
             try await ProcessRunner().run(
                 sh("sleep 30 & echo $! > '\(path(grandchildFile))'", timeout: .milliseconds(500)))
@@ -91,7 +108,9 @@ import Testing
 
     /// A grandchild that ignores SIGTERM is killed once the grace period is over.
     @Test func runTimeoutKillsGrandchildrenThatIgnoreSIGTERM() async throws {
-        let grandchildFile = try temporaryDirectory().appending(path: "grandchild")
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
         await #expect(throws: WaxwaneError.timeout) {
             try await ProcessRunner().run(
                 sh("(trap '' TERM; exec sleep 30) & echo $! > '\(path(grandchildFile))'; wait",
@@ -103,8 +122,45 @@ import Testing
         #expect(await waitUntil(.seconds(5)) { !isAlive(pid) })
     }
 
+    /// Once the timed-out group has gone, the SIGKILL scheduled for after the grace period is dropped,
+    /// so it can't reach a group that later reuses the id.
+    @Test func runDropsTheDelayedKillOnceTheGroupHasGone() async throws {
+        let signals = Mutex<[Int32]>([])
+        let runner = ProcessRunner(killGrace: .milliseconds(200)) { group, signal in
+            signals.withLock { $0.append(signal) }
+            killpg(group, signal)
+        }
+        await #expect(throws: WaxwaneError.timeout) {
+            try await runner.run(sh("exec sleep 30", timeout: .milliseconds(300)))
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(signals.withLock { $0 } == [SIGTERM])
+    }
+
+    @Test func runStillKillsAGroupThatOutlivesSIGTERM() async throws {
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
+        let signals = Mutex<[Int32]>([])
+        let runner = ProcessRunner(killGrace: .milliseconds(200)) { group, signal in
+            signals.withLock { $0.append(signal) }
+            killpg(group, signal)
+        }
+        await #expect(throws: WaxwaneError.timeout) {
+            try await runner.run(
+                sh("(trap '' TERM; exec sleep 30) & echo $! > '\(path(grandchildFile))'", timeout: .milliseconds(300)))
+        }
+        let grandchild = await pid(writtenTo: grandchildFile)
+        defer { cleanUp(grandchild) }
+        let pid = try #require(grandchild)
+        #expect(await waitUntil { !isAlive(pid) })
+        #expect(signals.withLock { $0 } == [SIGTERM, SIGKILL])
+    }
+
     @Test func cancellingRunStopsGrandchildren() async throws {
-        let grandchildFile = try temporaryDirectory().appending(path: "grandchild")
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
         let run = Task { try await ProcessRunner().run(sh("sleep 30 & echo $! > '\(path(grandchildFile))'")) }
         let grandchild = await pid(writtenTo: grandchildFile)
         defer { cleanUp(grandchild) }
@@ -118,7 +174,9 @@ import Testing
     }
 
     @Test func cancellingRunStopsTheChild() async throws {
-        let childFile = try temporaryDirectory().appending(path: "child")
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let childFile = directory.appending(path: "child")
         let run = Task { try await ProcessRunner().run(sh("echo $$ > '\(path(childFile))'; exec sleep 30")) }
         let child = await pid(writtenTo: childFile)
         defer { cleanUp(child) }
@@ -132,6 +190,7 @@ import Testing
     /// Once the child has exited, run() is over: stdin isn't fed to a grandchild that kept it open.
     @Test func runStopsWritingStdinWhenItReturns() async throws {
         let directory = try temporaryDirectory()
+        defer { remove(directory) }
         let received = directory.appending(path: "received")
         let done = directory.appending(path: "done")
         let payload = Data(repeating: UInt8(ascii: "x"), count: 1_000_000)
@@ -149,6 +208,7 @@ import Testing
     /// Lines reach the caller while the command runs: this child waits for the test to see its first line.
     @Test func runStreamsOutputLinesAsTheyArrive() async throws {
         let directory = try temporaryDirectory()
+        defer { remove(directory) }
         let seen = directory.appending(path: "seen")
         let lines = Mutex<[String]>([])
         let script = "echo one; echo warning >&2; while [ ! -e '\(path(seen))' ]; do sleep 0.05; done; printf 'two\\r\\nthree'"
@@ -189,6 +249,7 @@ import Testing
     /// and the child is still the caller's to stop.
     @Test func spawnDoesNotBlockOnStdinTheChildRefuses() async throws {
         let directory = try temporaryDirectory()
+        defer { remove(directory) }
         let childFile = directory.appending(path: "child")
         let payload = Data(repeating: UInt8(ascii: "x"), count: 1_000_000)
         defer { cleanUp(pidIfWritten(to: childFile)) }
@@ -203,6 +264,32 @@ import Testing
         process.terminate()
         _ = await process.waitForExit()
         #expect(!isAlive(process.processIdentifier))
+    }
+
+    /// A spawned child that has exited can leave a grandchild holding its output; terminating still
+    /// stops the grandchild.
+    @Test func terminateStopsTheGroupOfASpawnedChildThatHasExited() async throws {
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
+        let process = try ProcessRunner().spawn(sh("sleep 30 & echo $! > '\(path(grandchildFile))'"))
+        _ = await process.waitForExit()
+        let grandchild = await pid(writtenTo: grandchildFile)
+        defer { cleanUp(grandchild) }
+        let pid = try #require(grandchild)
+
+        process.terminate()
+        #expect(await waitUntil { !isAlive(pid) })
+    }
+
+    /// Output nobody reads any more is closed, so a child that keeps writing finds out and exits.
+    @Test func abandoningSpawnedOutputClosesThePipe() async throws {
+        let process = try ProcessRunner().spawn(sh("while echo y; do sleep 0.01; done"))
+        defer { process.terminate() }
+        let reader = Task { for await _ in process.stdoutLines {} }
+        try await Task.sleep(for: .milliseconds(100))
+        reader.cancel()
+        #expect(await exits(process, within: .seconds(3)))
     }
 
     @Test func writeLineAfterExitThrows() async throws {
