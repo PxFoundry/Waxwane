@@ -146,6 +146,8 @@ public final class ClaudeSwapStatusViewModel {
         }
     }
 
+    /// Runs `cswap upgrade`, then refreshes. An auto-switch engine that is running or starting is
+    /// restarted after a real upgrade, so it runs the new claude-swap rather than the old one.
     public func upgrade() async {
         busy = true
         defer { busy = false }
@@ -153,6 +155,10 @@ public final class ClaudeSwapStatusViewModel {
             switch try await manager.upgrade() {
             case .upgraded(let from, let to):
                 lastOutput = "Updated claude-swap from \(from) to \(to)."
+                switch autoSwitch.state {
+                case .running, .starting: autoSwitch.restart()
+                case .off, .blocked, .stopped: break
+                }
             case .unchanged(let version, let output):
                 lastOutput = "Already up to date (\(version)). " + output
             }

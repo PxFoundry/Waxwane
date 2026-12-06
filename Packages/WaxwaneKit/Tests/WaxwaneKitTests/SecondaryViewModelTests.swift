@@ -1276,6 +1276,57 @@ private final class GatedHTTP: HTTPFetching {
         autoSwitch.setEnabled(false)
     }
 
+    /// A status model whose `cswap upgrade` moves claude-swap from 1.2.0 to `upgradedTo`, with auto-switch
+    /// on and running.
+    private func makeRunningForUpgrade(upgradedTo: String) async -> (ClaudeSwapStatusViewModel, AutoSwitchHost, FakeAutoSpawner) {
+        let version = Mutex("1.2.0")
+        let runner = FakeRunner { command in
+            let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
+            switch command.arguments.first {
+            case "--version": return ok("cswap \(version.withLock { $0 })\n")
+            case "menubar": return ok(secondaryLegacyOff)
+            case "upgrade":
+                version.withLock { $0 = upgradedTo }
+                return ok("done\n")
+            default: return ok("")
+            }
+        }
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
+        let spawner = FakeAutoSpawner()
+        let autoSwitch = AutoSwitchHost(
+            spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
+        autoSwitch.setEnabled(true)
+        await model.refresh(force: false)
+        await spawner.spawns.wait(for: 1)
+        return (model, autoSwitch, spawner)
+    }
+
+    /// The running `cswap auto` is still the old claude-swap, so an upgrade restarts it.
+    @Test func upgradeRestartsRunningAutoSwitch() async {
+        let (model, autoSwitch, spawner) = await makeRunningForUpgrade(upgradedTo: "1.3.0")
+        await model.upgrade()
+        #expect(model.lastOutput == "Updated claude-swap from 1.2.0 to 1.3.0.")
+        await spawner.spawns.wait(for: 2)
+        #expect(spawner.processes[0].terminated)
+        #expect(spawner.overlappingSpawns == 0)
+        autoSwitch.setEnabled(false)
+    }
+
+    /// An upgrade that changed nothing leaves the running engine alone.
+    @Test func unchangedUpgradeLeavesRunningAutoSwitchAlone() async {
+        let (model, autoSwitch, spawner) = await makeRunningForUpgrade(upgradedTo: "1.2.0")
+        await model.upgrade()
+        #expect(model.lastOutput == "Already up to date (1.2.0). done\n")
+        #expect(!spawner.processes[0].terminated)
+        #expect(spawner.commands.count == 1)
+        autoSwitch.setEnabled(false)
+    }
+
     @Test func uvInstallSteps() async {
         let (h, _) = await makeStatus()
         #expect(h.model.uvInstallSteps == [
