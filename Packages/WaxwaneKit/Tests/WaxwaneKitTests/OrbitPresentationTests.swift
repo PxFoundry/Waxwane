@@ -475,6 +475,6 @@ import Testing
         #expect(footer(0).displayLabel == "Display: Used")
         #expect(footer(0, display: .remaining).displayLabel == "Display: Remaining")
         #expect(footer(0).updateBadge == nil)
-        #expect(footer(0, update: "1.3.0").updateBadge == "Update available")
+        #expect(footer(0, update: "1.3.0").updateBadge == "cswap Update Available")
     }
 }

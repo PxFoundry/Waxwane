@@ -1000,7 +1000,7 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.model.lastOutput == nil)
 
         await h.model.checkForUpdates()
-        #expect(h.model.lastOutput == "Update available (1.3.0).")
+        #expect(h.model.lastOutput == "cswap Update Available (1.3.0).")
         #expect(h.model.updateCheckWarning != nil)
 
         writes.failuresLeft = 0
@@ -1031,11 +1031,11 @@ private final class GatedHTTP: HTTPFetching {
         // The first fetch finishes while the second, newer one is still out.
         http.release(0)
         await first.value
-        #expect(model.lastOutput == "Update available (1.3.0).")
+        #expect(model.lastOutput == "cswap Update Available (1.3.0).")
 
         http.release(1)
         await second.value
-        #expect(model.lastOutput == "Update available (1.3.0).")
+        #expect(model.lastOutput == "cswap Update Available (1.3.0).")
         #expect(model.latestVersion == "1.3.0")
     }
 
@@ -1071,7 +1071,7 @@ private final class GatedHTTP: HTTPFetching {
         await check.value
 
         #expect(model.latestVersion == "1.3.0")
-        #expect(model.lastOutput == "Update available (1.3.0).")
+        #expect(model.lastOutput == "cswap Update Available (1.3.0).")
     }
 
     /// When two refreshes overlap, the one started last decides, whichever finishes last.
@@ -1184,7 +1184,7 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.http.urls.count == 1)
         #expect(h.model.installState == .installed(version: "1.2.0"))
         #expect(h.model.updateAvailable == "1.3.0")
-        #expect(h.model.lastOutput == "Update available (1.3.0).")
+        #expect(h.model.lastOutput == "cswap Update Available (1.3.0).")
         #expect(await h.store.load().lastUpdateCheck == h.clock.now())
         #expect(!h.model.busy)
     }

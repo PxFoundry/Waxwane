@@ -96,7 +96,7 @@ public final class ClaudeSwapStatusViewModel {
         case .success(let found)?:
             if case .installed(let installed)? = installState {
                 lastOutput = VersionComparator.isNewer(found, than: installed)
-                    ? "Update available (\(found))." : "claude-swap \(installed) is up to date."
+                    ? "cswap Update Available (\(found))." : "claude-swap \(installed) is up to date."
             } else {
                 lastOutput = "The latest claude-swap is \(found)."
             }

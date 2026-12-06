@@ -188,7 +188,7 @@ Rename or remove extra Codex accounts in Settings → Codex accounts. Removing o
 - **Header:** the title, a status line when something needs you (auto-switch stopped, claude-swap missing, the old menu bar still installed, and so on), and **⚙** for Settings and Quit.
 - **Hero card:** the active Claude account with its 5-hour ring, weekly bar, reset times, credits and extra usage, and the **•••** actions menu.
 - **Other accounts:** every other Claude account first, then your Codex accounts. Disabled accounts are dimmed and tagged **Paused**. Accounts with a problem, such as a login that needs renewing, say so on their row. The panel grows to fit up to three other accounts. With more, the list scrolls, and the count next to "Other accounts" shows how many there are.
-- **Footer:** how long ago the oldest live reading arrived ("Updated 2m ago", or "· stale" when it's too old), the Used/Remaining toggle, and a badge when a claude-swap update is available.
+- **Footer:** how long ago the oldest live reading arrived ("Updated 2m ago", or "· stale" when it's too old), the Used/Remaining toggle, and a **cswap Update Available** badge when a new claude-swap release is out.
 
 Countdowns tick live from the actual reset times. When a window's reset time passes, it shows 0% with "reset, refreshing…" until the next reading arrives.
 
@@ -238,7 +238,7 @@ macOS asks for permission the first time Waxwane has something to tell you, not 
 
 Waxwane checks for a new claude-swap release **once a day**. It also checks when you click **Check for updates** in Settings. The check compares the installed version (`cswap --version`) with the latest version on PyPI (`https://pypi.org/pypi/claude-swap/json`).
 
-When a newer version is out, Settings shows **Update to x.y.z** and the panel footer gets a small badge. Waxwane never upgrades on its own. Clicking Update runs `cswap upgrade`, then checks the installed version again:
+When a newer version is out, Settings shows **cswap Update Available (x.y.z)** with an **Update to x.y.z** button, and the panel footer shows a **cswap Update Available** badge. The "cswap" makes it clear the update is for claude-swap, not Waxwane. Waxwane never upgrades on its own. Clicking Update runs `cswap upgrade`, then checks the installed version again:
 
 - If the version changed, it says so and restarts the auto-switch engine (if it's running) on the new version.
 - If nothing changed, it says that too, using the command's own output. uv's release cooldown sometimes delays a brand-new release by a while.

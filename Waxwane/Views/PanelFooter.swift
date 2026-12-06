@@ -7,31 +7,58 @@ struct PanelFooter: View {
     var toggleDisplayMode: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(footer.updatedText)
-                .foregroundStyle(footer.isStale ? Theme.attention : Theme.textTertiary)
-            if let badge = footer.updateBadge {
-                Text(badge)
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.accentSoft)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Theme.accent.opacity(0.16), in: Capsule())
+        // The badge sits beside the age when there's room, and on its own line when there isn't, so
+        // nothing gets cut off.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                updated
+                badge
+                Spacer(minLength: 8)
+                displayToggle
             }
-            Spacer(minLength: 8)
-            Button(action: toggleDisplayMode) {
-                HStack(spacing: 4) {
-                    Text(footer.displayLabel)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    updated
+                    Spacer(minLength: 8)
+                    displayToggle
                 }
-                .contentShape(Rectangle())
+                badge
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.textTertiary)
         }
         .font(Theme.caption)
         .lineLimit(1)
+    }
+
+    private var updated: some View {
+        Text(footer.updatedText)
+            .foregroundStyle(footer.isStale ? Theme.attention : Theme.textTertiary)
+            .fixedSize()
+    }
+
+    @ViewBuilder private var badge: some View {
+        if let badge = footer.updateBadge {
+            Text(badge)
+                .font(Theme.small)
+                .foregroundStyle(Theme.accentSoft)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Theme.accent.opacity(0.16), in: Capsule())
+                .fixedSize()
+        }
+    }
+
+    private var displayToggle: some View {
+        Button(action: toggleDisplayMode) {
+            HStack(spacing: 4) {
+                Text(footer.displayLabel)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.textTertiary)
+        .fixedSize()
     }
 }
 
@@ -44,7 +71,7 @@ struct PanelFooter: View {
         PanelFooter(
             footer: FooterModel(
                 updatedText: "Updated 20m ago · stale", displayLabel: "Display: Remaining",
-                updateBadge: "Update available", isStale: true),
+                updateBadge: "cswap Update Available", isStale: true),
             toggleDisplayMode: {})
     }
     .frame(width: 352)

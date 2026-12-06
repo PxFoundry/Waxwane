@@ -47,7 +47,7 @@ public struct FooterModel: Equatable, Sendable {
         return FooterModel(
             updatedText: updatedText,
             displayLabel: display == .used ? "Display: Used" : "Display: Remaining",
-            updateBadge: updateAvailable == nil ? nil : "Update available",
+            updateBadge: updateAvailable == nil ? nil : "cswap Update Available",
             isStale: isStale)
     }
 }
