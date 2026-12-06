@@ -10,10 +10,22 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
     public var usageSegments: [UsageSegment]
     public var resetLine: String?
     public var creditsChip: String?
+    public var creditsExpiry: String?
     public var statusNote: String?
     public var showsSwitch: Bool
     public var isDimmed: Bool
     public var pausedTag: String?
+
+    public init(
+        id: AccountID, glyph: String, title: String, usageLine: String?, usageSegments: [UsageSegment],
+        resetLine: String?, creditsChip: String?, creditsExpiry: String?, statusNote: String?,
+        showsSwitch: Bool, isDimmed: Bool, pausedTag: String?
+    ) {
+        self.id = id; self.glyph = glyph; self.title = title; self.usageLine = usageLine
+        self.usageSegments = usageSegments; self.resetLine = resetLine; self.creditsChip = creditsChip
+        self.creditsExpiry = creditsExpiry; self.statusNote = statusNote; self.showsSwitch = showsSwitch
+        self.isDimmed = isDimmed; self.pausedTag = pausedTag
+    }
 
     /// Longest name shown in full; longer names keep one character fewer plus an ellipsis.
     static let maxNameLength = 24
@@ -44,6 +56,7 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
             usageSegments: usage,
             resetLine: nextReset.flatMap { formatter.countdown(to: $0, now: now) }.map { "Next reset in \($0)" },
             creditsChip: a.resetCredits?.chip,
+            creditsExpiry: a.resetCredits?.expiryText(formatter: formatter, now: now),
             statusNote: a.statusNote(now: now),
             // Codex accounts are never switched from Waxwane (spec §8.2).
             showsSwitch: a.agent == .claudeCode && a.canSwitch && !a.isActive && !a.isDisabled,
@@ -79,5 +92,15 @@ extension ResetCredits {
         case 1: "1 reset available"
         default: "\(availableCount) resets available"
         }
+    }
+
+    /// Hover text for the chip: "Expires Dec 12", or "Earliest expires Dec 12" with several credits.
+    /// Nil when there are no credits available or none has a future expiry.
+    func expiryText(formatter: UsageFormatter, now: Date) -> String? {
+        guard availableCount >= 1,
+              let soonest = credits.compactMap(\.expiresAt).filter({ $0 > now }).min()
+        else { return nil }
+        let date = formatter.shortDate(soonest, now: now)
+        return availableCount == 1 ? "Expires \(date)" : "Earliest expires \(date)"
     }
 }

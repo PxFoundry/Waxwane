@@ -277,6 +277,41 @@ import Testing
         #expect(row(a).creditsChip == "2 resets available")
     }
 
+    @Test func creditsExpiry() {
+        var a = claude(1, active: true)
+        #expect(hero(a).creditsExpiry == nil)
+        a.resetCredits = ResetCredits(availableCount: 1)
+        #expect(hero(a).creditsExpiry == nil)
+        a.resetCredits = ResetCredits(availableCount: 1, credits: [
+            ResetCredit(id: "a", expiresAt: ISO8601DateFormatter().date(from: "2026-12-12T00:00:00Z"))])
+        #expect(hero(a).creditsExpiry == "Expires Dec 12")
+        #expect(row(a).creditsExpiry == "Expires Dec 12")
+        a.resetCredits = ResetCredits(availableCount: 2, credits: [
+            ResetCredit(id: "late", expiresAt: ISO8601DateFormatter().date(from: "2026-12-20T00:00:00Z")),
+            ResetCredit(id: "none"),
+            ResetCredit(id: "gone", expiresAt: ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")),
+            ResetCredit(id: "soon", expiresAt: ISO8601DateFormatter().date(from: "2026-12-12T00:00:00Z"))])
+        #expect(hero(a).creditsExpiry == "Earliest expires Dec 12")
+        #expect(row(a).creditsExpiry == "Earliest expires Dec 12")
+        a.resetCredits = ResetCredits(availableCount: 0, credits: [
+            ResetCredit(id: "a", expiresAt: ISO8601DateFormatter().date(from: "2026-12-12T00:00:00Z"))])
+        #expect(hero(a).creditsExpiry == nil)
+    }
+
+    @Test func modelsCanBeBuiltOutsideThePackage() {
+        let r = AccountRowModel(
+            id: .codexMain, glyph: "◈", title: "Codex · Main", usageLine: nil, usageSegments: [], resetLine: nil,
+            creditsChip: nil, creditsExpiry: nil, statusNote: nil, showsSwitch: false, isDimmed: false, pausedTag: nil)
+        #expect(r.title == "Codex · Main")
+        let h = HeroCardModel(
+            id: .codexMain, agent: .codex, agentTitle: "Codex", glyph: "◈", name: "Main", alias: nil,
+            isActive: false, isDisabled: false, activeTag: nil, pausedTag: nil, ringFraction: 0, ringText: nil,
+            ringCaption: "5h used", fiveHourCountdown: nil, fiveHourAbsolute: nil, weeklyText: nil,
+            weeklyFraction: 0, weeklyCaption: "Weekly used", weeklyResetLine: nil, creditsChip: nil,
+            creditsExpiry: nil, extraUsageLine: nil, scopedLines: [], statusNote: nil)
+        #expect(h.name == "Main")
+    }
+
     @Test func rowStatusNote() {
         var a = claude(2)
         #expect(row(a).statusNote == nil)
@@ -356,8 +391,16 @@ import Testing
         display: DisplayMode = .used, update: String? = nil
     ) -> FooterModel {
         FooterModel.make(
-            updatedAt: age.map { now.addingTimeInterval(-$0) }, isCached: cached, interval: interval,
+            updatedAt: age.map { now.addingTimeInterval(-$0) }, isCached: cached,
+            savedAt: cached ? age.map { now.addingTimeInterval(-$0) } : nil, interval: interval,
             display: display, updateAvailable: update, now: now)
+    }
+
+    @Test func ageTextUnits() {
+        #expect(AgeText.ago(30) == "just now")
+        #expect(AgeText.ago(5 * 60) == "5m ago")
+        #expect(AgeText.ago(3 * 3600) == "3h ago")
+        #expect(AgeText.ago(3 * 86400 + 100) == "3d ago")
     }
 
     @Test func footerStaleness() {
@@ -392,6 +435,19 @@ import Testing
         #expect(!footer(5 * 60, cached: true).isStale)
         #expect(footer(2 * 3600, cached: true).updatedText == "Saved data from 2h ago")
         #expect(footer(2 * 3600, cached: true).isStale)
+    }
+
+    /// A live agent's age is never worded as the age of saved data.
+    @Test func footerForSavedDataWithoutASavedAge() {
+        let live = now.addingTimeInterval(-10 * 60)
+        let m = FooterModel.make(
+            updatedAt: live, isCached: true, savedAt: nil, interval: .sixty, display: .used,
+            updateAvailable: nil, now: now)
+        #expect(m.updatedText == "Showing saved data")
+        let older = FooterModel.make(
+            updatedAt: live, isCached: true, savedAt: now.addingTimeInterval(-2 * 3600), interval: .sixty,
+            display: .used, updateAvailable: nil, now: now)
+        #expect(older.updatedText == "Saved data from 2h ago")
     }
 
     @Test func heroCarriesTheAlias() {

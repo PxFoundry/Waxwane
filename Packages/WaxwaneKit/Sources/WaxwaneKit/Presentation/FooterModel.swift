@@ -20,9 +20,12 @@ public struct FooterModel: Equatable, Sendable {
     /// - Parameters:
     ///   - updatedAt: When the oldest data on show was read, or nil if nothing on show was read live.
     ///   - isCached: Whether any of the data on show is still Waxwane's saved snapshot.
+    ///   - savedAt: When the oldest saved data on show was read; nil when that age isn't known, which
+    ///     leaves a live agent's age out of the "Saved data" wording.
     public static func make(
         updatedAt: Date?,
         isCached: Bool,
+        savedAt: Date?,
         interval: RefreshInterval,
         display: DisplayMode,
         updateAvailable: String?,
@@ -35,9 +38,11 @@ public struct FooterModel: Equatable, Sendable {
             isStale = age > max(3 * TimeInterval(interval.rawValue), minimumStaleAge)
             if !isCached {
                 updatedText = "Updated " + AgeText.ago(age) + (isStale ? " · stale" : "")
-            } else if age >= 60 {
-                updatedText = "Saved data from " + AgeText.ago(age)
             }
+        }
+        if isCached, let savedAt {
+            let savedAge = now.timeIntervalSince(savedAt)
+            if savedAge >= 60 { updatedText = "Saved data from " + AgeText.ago(savedAge) }
         }
         return FooterModel(
             updatedText: updatedText,

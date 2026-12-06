@@ -70,6 +70,7 @@ public final class OrbitViewModel {
         return FooterModel.make(
             updatedAt: coordinator.oldestUpdate,
             isCached: coordinator.isShowingCachedSnapshot,
+            savedAt: savedDataUpdate,
             interval: settings.refreshInterval,
             display: settings.displayMode,
             updateAvailable: updateAvailable(),
@@ -88,6 +89,14 @@ public final class OrbitViewModel {
             display: settings.displayMode,
             attention: (statusLine?.isAttention ?? false) || footer.isStale,
             now: now())
+    }
+
+    /// When the oldest saved (not live) data on show was read, if known.
+    private var savedDataUpdate: Date? {
+        let shown = Set(accounts.map(\.agent))
+        return coordinator.updatedAt
+            .filter { coordinator.cachedAgents.contains($0.key) && shown.contains($0.key) }
+            .values.min()
     }
 
     private var accounts: [Account] { coordinator.snapshot.accounts }

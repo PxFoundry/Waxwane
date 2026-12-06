@@ -32,9 +32,30 @@ public struct HeroCardModel: Equatable, Sendable {
 
     // Extras
     public var creditsChip: String?
+    /// Hover text for the credits chip, such as "Expires Dec 12"; nil when no expiry is known.
+    public var creditsExpiry: String?
     public var extraUsageLine: String?
     public var scopedLines: [String]
     public var statusNote: String?
+
+    public init(
+        id: AccountID, agent: Agent, agentTitle: String, glyph: String, name: String, alias: String?,
+        isActive: Bool, isDisabled: Bool, activeTag: String?, pausedTag: String?, ringFraction: Double,
+        ringText: String?, ringCaption: String, fiveHourCountdown: String?, fiveHourAbsolute: String?,
+        weeklyText: String?, weeklyFraction: Double, weeklyCaption: String, weeklyResetLine: String?,
+        creditsChip: String?, creditsExpiry: String?, extraUsageLine: String?, scopedLines: [String],
+        statusNote: String?
+    ) {
+        self.id = id; self.agent = agent; self.agentTitle = agentTitle; self.glyph = glyph; self.name = name
+        self.alias = alias; self.isActive = isActive; self.isDisabled = isDisabled; self.activeTag = activeTag
+        self.pausedTag = pausedTag; self.ringFraction = ringFraction; self.ringText = ringText
+        self.ringCaption = ringCaption; self.fiveHourCountdown = fiveHourCountdown
+        self.fiveHourAbsolute = fiveHourAbsolute; self.weeklyText = weeklyText
+        self.weeklyFraction = weeklyFraction; self.weeklyCaption = weeklyCaption
+        self.weeklyResetLine = weeklyResetLine; self.creditsChip = creditsChip
+        self.creditsExpiry = creditsExpiry; self.extraUsageLine = extraUsageLine
+        self.scopedLines = scopedLines; self.statusNote = statusNote
+    }
 
     public static func make(_ a: Account, display: DisplayMode, formatter: UsageFormatter, now: Date) -> HeroCardModel {
         let fiveHour = a.window(.fiveHour).map { EffectiveWindow.make($0, now: now) }
@@ -105,6 +126,7 @@ public struct HeroCardModel: Equatable, Sendable {
             weeklyCaption: display == .used ? "Weekly used" : "Weekly left",
             weeklyResetLine: weeklyResetLine,
             creditsChip: a.resetCredits?.chip,
+            creditsExpiry: a.resetCredits?.expiryText(formatter: formatter, now: now),
             extraUsageLine: extraUsageLine,
             scopedLines: scopedLines,
             statusNote: a.statusNote(now: now))

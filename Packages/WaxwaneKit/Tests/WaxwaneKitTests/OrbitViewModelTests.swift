@@ -192,6 +192,36 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(h.model.formatter.calendar == Calendar.autoupdatingCurrent)
     }
 
+    @Test func emptyRPCMessageGetsFallbackText() async {
+        let h = await makeHarness(failure: .rpc(code: -32000, message: ""))
+        await h.model.switchTo(work)
+        #expect(h.model.actionError == "The request failed (code -32000)")
+    }
+
+    @Test func userMessageCoversEveryError() {
+        #expect(userMessage(for: WaxwaneError.executableNotFound("cswap")) == "cswap wasn't found")
+        #expect(userMessage(for: WaxwaneError.commandFailed(command: "cswap x", message: "")) == "cswap x failed")
+        #expect(userMessage(for: WaxwaneError.commandFailed(command: "cswap x", message: "nope")) == "nope")
+        #expect(userMessage(for: WaxwaneError.unsupportedSchema(3)) == "claude-swap version not supported")
+        #expect(userMessage(for: WaxwaneError.decoding("bad")) == "Unexpected response: bad")
+        #expect(userMessage(for: WaxwaneError.rpc(code: 1, message: "boom")) == "boom")
+        #expect(userMessage(for: WaxwaneError.rpc(code: 7, message: "")) == "The request failed (code 7)")
+        #expect(userMessage(for: WaxwaneError.timeout) == "Timed out")
+        #expect(userMessage(for: WaxwaneError.duplicateCodexAccount(email: "a@b.c")) == "a@b.c is already added")
+        #expect(userMessage(for: WaxwaneError.loginCancelled) == "Login cancelled")
+        #expect(userMessage(for: WaxwaneError.codexMainUnverified) == "Couldn't verify your main Codex account; try again.")
+        struct Other: LocalizedError { var errorDescription: String? { "other" } }
+        #expect(userMessage(for: Other()) == "other")
+    }
+
+    @Test func toggleDisabledReEnablesAPausedAccount() async {
+        var accounts = PreviewFixtures.snapshot(now: ManualClock().now()).accounts
+        accounts[1].isDisabled = true
+        let h = await makeHarness(accounts: accounts)
+        await h.model.toggleDisabled(work)
+        #expect(actionEvents(h).first == "setDisabled(2, false)")
+    }
+
     @Test func actionErrorIsShown() async {
         let h = await makeHarness(failure: .commandFailed(command: "cswap switch 2 --json", message: "No such account"))
         await h.model.switchTo(work)

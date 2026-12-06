@@ -12,8 +12,8 @@ func userMessage(for error: any Error) -> String {
         return "claude-swap version not supported"
     case .decoding(let detail):
         return "Unexpected response: \(detail)"
-    case .rpc(_, let message):
-        return message
+    case .rpc(let code, let message):
+        return message.isEmpty ? "The request failed (code \(code))" : message
     case .timeout:
         return "Timed out"
     case .duplicateCodexAccount(let email):
