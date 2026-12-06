@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import WaxwaneKit
 
-@Suite struct CodexClientTests {
+@Suite(.timeLimit(.minutes(1))) struct CodexClientTests {
     private static let codex = URL(filePath: "/fake/codex")
     private static let environment = ["PATH": "/fake/bin", "HOME": "/fake"]
     private static let accountJSON =
@@ -21,6 +21,16 @@ import Testing
             spawner: spawner, codex: Self.codex, codexHome: codexHome,
             environment: Self.environment, clientVersion: "1.2.3", timeout: timeout)
         return (client, spawner)
+    }
+
+    /// Polls `condition` for up to five seconds.
+    private func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
     }
 
     @Test func handshakeThenCall() async throws {
@@ -97,11 +107,13 @@ import Testing
     /// A timed-out call fails alone: other calls keep waiting, and the caller's `close()` stops the child.
     @Test func timeoutFailsOnlyTheTimedOutCall() async throws {
         let process = ScriptedProcess()
-        let (client, _) = try await connect(process, timeout: .milliseconds(600))
+        // The later call starts a second after the slow one, so it is still waiting, with a second
+        // left, when the slow one times out.
+        let (client, _) = try await connect(process, timeout: .seconds(2))
         let slow = Task {
             let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .seconds(1))
         let later = Task {
             let read: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
             return read
@@ -154,7 +166,7 @@ import Testing
         let (client, _) = try await connect(process)
         process.simulateExit()
         // The client terminates the child once it sees the end of its output.
-        while !process.terminated { await Task.yield() }
+        try #require(await waitUntil { process.terminated })
         let written = process.writtenLines.count
 
         let start = ContinuousClock.now
@@ -225,7 +237,7 @@ import Testing
         let call = Task {
             let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
         }
-        while process.writtenLines.count == written { await Task.yield() }
+        try #require(await waitUntil { process.writtenLines.count > written })
 
         let start = ContinuousClock.now
         call.cancel()
