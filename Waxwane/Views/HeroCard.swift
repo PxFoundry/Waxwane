@@ -93,7 +93,11 @@ struct HeroCard: View {
         }
         .font(Theme.body)
         .buttonStyle(.plain)
-        .onAppear { aliasFieldFocused = true }
+        // The editor appears while the "•••" menu is still closing, before the field can take focus,
+        // so focus waits for the next turn of the main run loop.
+        .onAppear {
+            DispatchQueue.main.async { aliasFieldFocused = true }
+        }
     }
 
     private func saveAlias() {
@@ -214,7 +218,7 @@ struct HeroCard: View {
         if hero.creditsChip != nil || !lines.isEmpty || hero.statusNote != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if let chip = hero.creditsChip {
-                    CreditsChip(text: chip)
+                    CreditsChip(text: chip, expiry: hero.creditsExpiry)
                 }
                 ForEach(lines, id: \.self) { line in
                     Text(line)
@@ -233,17 +237,24 @@ struct HeroCard: View {
     }
 }
 
-/// "1 reset available", shown on the hero card and account rows.
+/// "1 reset available", shown on the hero card and account rows, with the expiry on hover.
 struct CreditsChip: View {
     var text: String
+    /// "Expires Dec 12", or nil when no expiry is known.
+    var expiry: String?
 
     var body: some View {
-        Text(text)
+        let chip = Text(text)
             .font(Theme.small)
             .foregroundStyle(Theme.accentSoft)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Theme.accent.opacity(0.16), in: Capsule())
+        if let expiry {
+            chip.help(expiry)
+        } else {
+            chip
+        }
     }
 }
 

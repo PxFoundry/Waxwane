@@ -46,7 +46,7 @@ struct AccountRow: View {
                     .padding(.top, 5)
             }
             if let chip = row.creditsChip {
-                CreditsChip(text: chip)
+                CreditsChip(text: chip, expiry: row.creditsExpiry)
                     .padding(.top, 6)
             }
             if let note = row.statusNote {
