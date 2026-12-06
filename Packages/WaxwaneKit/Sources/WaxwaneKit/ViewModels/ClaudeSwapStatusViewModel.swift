@@ -80,19 +80,25 @@ public final class ClaudeSwapStatusViewModel {
     }
 
     /// "Check for updates" in settings: detects the installed version and asks PyPI now, then says
-    /// what it found in `lastOutput`.
+    /// what that fetch found in `lastOutput`. The message comes from this check's own fetch, not from
+    /// `latestVersion`, which an overlapping check may decide.
     public func checkForUpdates() async {
         busy = true
         defer { busy = false }
         await detect()
-        if let error = await checkLatestVersion(force: true) {
+        switch await checkLatestVersion(force: true) {
+        case .failure(let error)?:
             lastOutput = "Couldn't check for updates: \(userMessage(for: error))"
-        } else if let update = updateAvailable {
-            lastOutput = "Update available (\(update))."
-        } else if case .installed(let version)? = installState {
-            lastOutput = "claude-swap \(version) is up to date."
-        } else {
-            lastOutput = latestVersion.map { "The latest claude-swap is \($0)." }
+        case .success(let found)?:
+            if case .installed(let installed)? = installState {
+                lastOutput = VersionComparator.isNewer(found, than: installed)
+                    ? "Update available (\(found))." : "claude-swap \(installed) is up to date."
+            } else {
+                lastOutput = "The latest claude-swap is \(found)."
+            }
+        case nil:
+            // Forced, so the check always fetches.
+            break
         }
     }
 
@@ -179,11 +185,13 @@ public final class ClaudeSwapStatusViewModel {
     }
 
     /// Asks PyPI for the latest version when `force` is set or a check is due, and records it with the
-    /// check time; otherwise shows the saved version. A failed fetch keeps the saved version, leaves the
-    /// check due and returns the error. A fetched version that can't be saved still shows, the check
-    /// stays due, and `updateCheckWarning` says so until a check is saved.
+    /// check time; otherwise shows the saved version. A failed fetch keeps the saved version and leaves
+    /// the check due. A fetched version that can't be saved still shows, the check stays due, and
+    /// `updateCheckWarning` says so until a check is saved.
+    ///
+    /// Returns what the fetch found or why it failed, or nil when there was no fetch.
     @discardableResult
-    private func checkLatestVersion(force: Bool) async -> (any Error)? {
+    private func checkLatestVersion(force: Bool) async -> Result<String, any Error>? {
         let fetchesBefore = versionFetches
         let shownBefore = fetchedVersionsShown
         let persisted = await settingsStore.load()
@@ -198,7 +206,7 @@ public final class ClaudeSwapStatusViewModel {
             found = try await manager.latestVersion()
         } catch {
             showSavedVersion(persisted.latestClaudeSwapVersion, fetchesBefore: fetch, shownBefore: shownBefore)
-            return error
+            return .failure(error)
         }
         if fetch == versionFetches {
             latestVersion = found
@@ -215,7 +223,7 @@ public final class ClaudeSwapStatusViewModel {
         } catch {
             updateCheckWarning = "Couldn't save the update check: \(userMessage(for: error))"
         }
-        return nil
+        return .success(found)
     }
 
     /// Shows `saved` unless a fetch started after `fetchesBefore` or a fetched version has shown since

@@ -76,6 +76,14 @@ private final class SecondaryLoginItem: LoginItemControlling {
     func openSystemSettings() {
         state.withLock { $0.settingsOpened += 1 }
     }
+
+    /// The user allows the item in System Settings.
+    func approve() {
+        state.withLock {
+            $0.enabled = $0.enabled || $0.awaitingApproval
+            $0.awaitingApproval = false
+        }
+    }
 }
 
 /// Fails the next `failuresLeft` writes of a store's saves, as with a full disk.
@@ -136,6 +144,31 @@ private final class GatedLegacyRunner: ProcessRunning {
         default: return ok("")
         }
     }
+}
+
+/// Answers the nth request with `bodies[n]`, once the test has released that request.
+private final class SequencedHTTP: HTTPFetching {
+    private let bodies: [String]
+    private let requests = Mutex(0)
+    private let releases: [Occurrences]
+    let arrivals = Occurrences()
+
+    init(_ bodies: [String]) {
+        self.bodies = bodies
+        releases = bodies.map { _ in Occurrences() }
+    }
+
+    func data(from url: URL) async throws -> Data {
+        let index = requests.withLock { n in
+            defer { n += 1 }
+            return n
+        }
+        arrivals.record()
+        await releases[index].wait(for: 1)
+        return Data(bodies[index].utf8)
+    }
+
+    func release(_ index: Int) { releases[index].record() }
 }
 
 /// Holds every request until the test calls `release()`.
@@ -343,6 +376,20 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.loginItem.calls.isEmpty)
     }
 
+    /// Approving the item in System Settings clears the prompt at the next reconcile, as when the app
+    /// becomes active again.
+    @Test func approvalClearsThePromptOnTheNextReconcile() async {
+        let h = makeSettings(
+            loginEnabled: false, loginAwaitingApproval: true, initial: WaxwaneSettings(startAtLogin: true))
+        await h.model.reload()
+        #expect(h.model.loginItemNeedsApproval)
+        h.loginItem.approve()
+        h.model.reconcileStartAtLogin()
+        #expect(!h.model.loginItemNeedsApproval)
+        #expect(h.model.settings.startAtLogin)
+        #expect(h.loginItem.calls.isEmpty)
+    }
+
     /// Turning Start at login on when macOS wants approval says so; turning it off clears that.
     @Test func turningStartAtLoginOnThatNeedsApprovalSaysSo() async {
         let h = makeSettings(approvalOnRegister: true, initial: WaxwaneSettings(startAtLogin: false))
@@ -516,6 +563,28 @@ private final class GatedHTTP: HTTPFetching {
         let model = AddAccountViewModel(
             actions: actions ? claude : nil, enroller: enroller, coordinator: coordinator)
         return AddHarness(model: model, actions: claude, provider: provider, rpc: rpc, runner: runner)
+    }
+
+    /// Adding an account refetches a provider that was already fetching, however recently that fetch
+    /// started: it may predate the new account.
+    @Test func addedAccountRefetchesAProviderAlreadyFetching() async {
+        let gate = FetchGate()
+        let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([])], gate: gate)
+        let coordinator = UsageCoordinator(
+            providers: [provider], cache: FakeSnapshotCache(), now: { ManualClock().now() })
+        let enroller = CodexEnroller(
+            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent()),
+            runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) },
+            locator: FakeLocator(), connector: { _ in FakeCodexRPC(account: "{}") })
+        let model = AddAccountViewModel(actions: SecondaryClaudeActions(), enroller: enroller, coordinator: coordinator)
+
+        // A detailed read in flight, as when the panel has just opened.
+        let inFlight = Task { await coordinator.refresh(detail: .full) }
+        await gate.arrivals.wait(for: 1)
+        await model.addClaudeCurrentLogin()
+        gate.open()
+        await inFlight.value
+        #expect(await provider.details == [.full, .full])
     }
 
     @Test func tokenValidation() async {
@@ -881,6 +950,36 @@ private final class GatedHTTP: HTTPFetching {
         await h.model.checkForUpdates()
         #expect(h.model.updateCheckWarning == nil)
         #expect(await h.store.load().latestClaudeSwapVersion == "1.3.0")
+    }
+
+    /// "Check for updates" reports the version its own fetch found, even when a later check's fetch
+    /// started first and so decides what `latestVersion` shows.
+    @Test func checkForUpdatesReportsTheVersionItsFetchFound() async {
+        let http = SequencedHTTP([#"{"info":{"version":"1.3.0"}}"#, #"{"info":{"version":"1.3.0"}}"#])
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now(), latestClaudeSwapVersion: "1.2.0"))
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(
+                runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
+                locator: FakeLocator(), http: http),
+            settingsStore: store,
+            autoSwitch: AutoSwitchHost(
+                spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
+            now: { ManualClock().now() })
+
+        let first = Task { await model.checkForUpdates() }
+        await http.arrivals.wait(for: 1)
+        let second = Task { await model.checkForUpdates() }
+        await http.arrivals.wait(for: 2)
+        // The first fetch finishes while the second, newer one is still out.
+        http.release(0)
+        await first.value
+        #expect(model.lastOutput == "Update available (1.3.0).")
+
+        http.release(1)
+        await second.value
+        #expect(model.lastOutput == "Update available (1.3.0).")
+        #expect(model.latestVersion == "1.3.0")
     }
 
     /// An install's transcript stays in `lastOutput` when the refresh after it can't save its check.

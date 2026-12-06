@@ -217,6 +217,6 @@ public final class SettingsViewModel {
             errorMessage = userMessage(for: error)
         }
         codexHomes = await codexStore.homes()
-        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .full, afterChange: true)
     }
 }

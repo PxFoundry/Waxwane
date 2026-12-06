@@ -34,6 +34,10 @@ struct SettingsView: View {
         .preferredColorScheme(.dark)
         .frame(width: 480, height: 640)
         .task { await model.reload() }
+        // Coming back from System Settings, where the login item may just have been allowed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.reconcileStartAtLogin()
+        }
         .alert(
             "Remove \(removing.map(name) ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
