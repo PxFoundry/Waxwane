@@ -142,6 +142,20 @@ private final class FakeProcessTable: ProcessInspecting {
 
     // MARK: SystemProcessInspector
 
+    /// An empty argument is kept: only the padding after the executable path is skipped.
+    @Test func systemInspectorKeepsEmptyArguments() async throws {
+        let child = Process()
+        child.executableURL = URL(filePath: "/bin/sh")
+        child.arguments = ["-c", "sleep 30; :", "", "x"]
+        try child.run()
+        // `Process` signals the child's whole group, so the shell's sleep stops too.
+        defer { if child.isRunning { child.terminate() } }
+
+        let commandLine = try #require(SystemProcessInspector().commandLine(of: child.processIdentifier))
+        #expect(commandLine.executable == "/bin/sh")
+        #expect(commandLine.arguments == ["/bin/sh", "-c", "sleep 30; :", "", "x"])
+    }
+
     /// Reads a process this test started itself; nothing else is inspected or signalled.
     @Test func systemInspectorReadsAChildItStarted() async throws {
         let child = Process()

@@ -17,7 +17,7 @@ public struct SystemProcessInspector: ProcessInspecting {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
-    /// Reads `KERN_PROCARGS2`: `argc`, the executable path, padding, then `argc` NUL-terminated arguments.
+    /// Reads `KERN_PROCARGS2`: `argc`, the executable path, NUL padding, then `argc` NUL-terminated arguments.
     public func commandLine(of pid: pid_t) -> (executable: String, arguments: [String])? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
@@ -25,18 +25,22 @@ public struct SystemProcessInspector: ProcessInspecting {
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
 
-        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
-        var strings: [String] = []
+        let argc = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // The executable path, then NUL padding up to the arguments.
         var index = MemoryLayout<Int32>.size
-        // The executable path, then as many arguments as `argc` says; runs of NULs separate them.
-        while strings.count < Int(argc) + 1, index < size {
+        guard let pathEnd = buffer[index..<size].firstIndex(of: 0) else { return nil }
+        let executable = String(decoding: buffer[index..<pathEnd], as: UTF8.self)
+        index = pathEnd
+        while index < size, buffer[index] == 0 { index += 1 }
+        // Each argument ends at a single NUL, so an empty argument is an immediate NUL.
+        var arguments: [String] = []
+        while arguments.count < argc, index < size {
             guard let end = buffer[index..<size].firstIndex(of: 0) else { break }
-            strings.append(String(decoding: buffer[index..<end], as: UTF8.self))
-            index = end
-            while index < size, buffer[index] == 0 { index += 1 }
+            arguments.append(String(decoding: buffer[index..<end], as: UTF8.self))
+            index = end + 1
         }
-        guard strings.count == Int(argc) + 1 else { return nil }
-        return (strings[0], Array(strings.dropFirst()))
+        guard arguments.count == argc else { return nil }
+        return (executable, arguments)
     }
 
     public func parent(of pid: pid_t) -> pid_t? {
