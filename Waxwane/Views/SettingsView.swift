@@ -9,6 +9,8 @@ struct SettingsView: View {
     var claudeSwap: ClaudeSwapStatusViewModel
 
     @State private var removing: CodexHome?
+    /// The removal alert's title, set when it's presented and kept while it animates away.
+    @State private var removingTitle = ""
     @State private var renaming: CodexHome?
     @State private var renameText = ""
 
@@ -39,7 +41,7 @@ struct SettingsView: View {
             model.reconcileStartAtLogin()
         }
         .alert(
-            "Remove \(removing.map(name) ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            removingTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
         ) { home in
             Button("Remove", role: .destructive) { Task { await model.removeCodex(id: home.id) } }
@@ -99,11 +101,23 @@ struct SettingsView: View {
     private var autoSwitchSection: some View {
         Section("Auto-switch") {
             Toggle("Switch accounts automatically", isOn: binding(\.autoSwitchEnabled))
-            Picker("Threshold", selection: Binding(
-                get: { model.threshold ?? SettingsViewModel.thresholds[1] },
-                set: { value in Task { await model.setThreshold(value) } })
+            // claude-swap keeps the threshold; without it there's none to show.
+            Picker(selection: Binding(
+                get: { model.threshold },
+                set: { value in
+                    guard let value else { return }
+                    Task { await model.setThreshold(value) }
+                })
             ) {
-                ForEach(SettingsViewModel.thresholds, id: \.self) { Text("\($0)%").tag($0) }
+                if model.threshold == nil {
+                    Text("—").tag(Int?.none)
+                }
+                ForEach(SettingsViewModel.thresholds, id: \.self) { Text("\($0)%").tag(Int?.some($0)) }
+            } label: {
+                Text("Threshold")
+                if model.threshold == nil {
+                    Text("Needs claude-swap")
+                }
             }
             .disabled(model.threshold == nil)
         }
@@ -138,7 +152,10 @@ struct SettingsView: View {
                         renameText = home.displayName ?? ""
                         renaming = home
                     }
-                    Button("Remove", role: .destructive) { removing = home }
+                    Button("Remove", role: .destructive) {
+                        removingTitle = "Remove \(name(home))?"
+                        removing = home
+                    }
                 }
             }
         }
@@ -162,12 +179,16 @@ private struct ExecutableOverrideField: View {
     let commit: (String) -> Void
 
     @State private var text = ""
+    /// The last path this field saved, so Return followed by losing focus saves once.
+    @State private var lastCommitted: String?
     @FocusState private var focused: Bool
 
     var body: some View {
         TextField("\(tool.rawValue) path", text: $text, prompt: Text("Automatic"))
             .focused($focused)
             .onAppear { text = saved }
+            // Once a save lands, `saved` is the reference again.
+            .onChange(of: saved) { lastCommitted = nil }
             .onSubmit(save)
             .onChange(of: focused) { _, isFocused in
                 if !isFocused { save() }
@@ -176,7 +197,8 @@ private struct ExecutableOverrideField: View {
 
     private func save() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != saved else { return }
+        guard trimmed != (lastCommitted ?? saved) else { return }
+        lastCommitted = trimmed
         commit(trimmed)
     }
 }
