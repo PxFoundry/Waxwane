@@ -824,6 +824,7 @@ private final class GatedHTTP: HTTPFetching {
     private func makeStatus(
         installed: String = "1.2.0", latest: String = "1.3.0", legacy: String = secondaryLegacyOff,
         locator: FakeLocator = FakeLocator(), uvInstallExit: Int32 = 0, httpBody: String? = nil,
+        httpGate: FetchGate? = nil,
         settings: WaxwaneSettings = WaxwaneSettings(), settingsStore: SettingsStore? = nil
     ) async -> (StatusHarness, Script) {
         let script = Script(legacy: legacy, version: installed)
@@ -848,7 +849,7 @@ private final class GatedHTTP: HTTPFetching {
             default: return ok("")
             }
         }
-        let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#)
+        let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#, gate: httpGate)
         let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http)
         let store = settingsStore ?? SettingsStore(url: tempURL("settings.json"))
         try? await store.save(settings)
@@ -1126,6 +1127,28 @@ private final class GatedHTTP: HTTPFetching {
         #expect(model.legacy == .installed(running: true, autoSwitchOn: true))
         #expect(autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.legacyRunning))
         #expect(spawner.commands.isEmpty)
+    }
+
+    /// A hung PyPI fetch at launch doesn't keep auto-switch at "Checking claude-swap…": the legacy
+    /// menu bar check, which alone decides the block, doesn't wait for it.
+    @Test func legacyStatusDoesNotWaitForTheUpdateCheck() async {
+        let gate = FetchGate()
+        let (h, _) = await makeStatus(httpGate: gate)
+        h.autoSwitch.setEnabled(true)
+        #expect(h.autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.checking))
+
+        let refresh = Task { await h.model.refresh(force: false) }
+        await gate.arrivals.wait(for: 1)
+        for await state in Observations({ h.autoSwitch.state }) where state != .blocked(reason: AutoSwitchBlockReason.checking) {
+            break
+        }
+        #expect(h.model.legacy == .notInstalled)
+        #expect(h.model.latestVersion == nil)
+
+        gate.open()
+        await refresh.value
+        #expect(h.model.latestVersion == "1.3.0")
+        h.autoSwitch.setEnabled(false)
     }
 
     @Test func upgradeUnchangedExplains() async {

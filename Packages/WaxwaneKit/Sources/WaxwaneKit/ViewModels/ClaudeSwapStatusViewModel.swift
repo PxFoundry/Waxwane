@@ -67,11 +67,15 @@ public final class ClaudeSwapStatusViewModel {
     /// menu bar status. Auto-switch is blocked while claude-swap's own menu bar service is installed, or
     /// when its status couldn't be read.
     ///
+    /// The legacy status is read alongside the other two rather than after them: it alone decides
+    /// whether auto-switch is blocked, so a slow or hung PyPI fetch doesn't hold up auto-switch.
+    ///
     /// When refreshes overlap, each result shown comes from the refresh that started last.
     public func refresh(force: Bool) async {
+        async let legacyRead: Void = readLegacyStatus()
         await detect()
         await checkLatestVersion(force: force)
-        await readLegacyStatus()
+        await legacyRead
     }
 
     /// The daily check (spec §7.4): asks PyPI for the latest version only when a check is due.
