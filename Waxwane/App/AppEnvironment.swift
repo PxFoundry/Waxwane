@@ -182,9 +182,10 @@ import WaxwaneKit
 
     // MARK: Panel
 
-    /// A detailed read, including Codex reset credits, each time the panel opens.
+    /// A detailed read, including Codex reset credits, each time the panel opens. The panel calls this
+    /// for both of an opening's triggers; the Orbit model refreshes once.
     func panelOpened() {
-        Task { await coordinator.refresh(detail: .full) }
+        Task { await orbit.panelOpened() }
     }
 
     /// The legacy handover prompt shows while claude-swap's own menu bar is installed, until dismissed.

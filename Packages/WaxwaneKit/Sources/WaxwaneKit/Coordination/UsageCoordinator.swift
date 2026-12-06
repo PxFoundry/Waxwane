@@ -31,7 +31,22 @@ public final class UsageCoordinator {
     private let cache: any SnapshotCaching
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
-    @ObservationIgnored private var inFlight: Set<Agent> = []
+    /// A request this soon after a fetch at least as detailed started is served by that fetch: they came
+    /// at the same moment, as the two triggers of one panel opening do, so the fetch can't predate it.
+    nonisolated static let sameMoment: TimeInterval = 0.25
+
+    private struct Fetch {
+        var detail: FetchDetail
+        var startedAt: Date
+
+        /// Whether this fetch answers a request for `requested` made at `date`.
+        func serves(_ requested: FetchDetail, at date: Date) -> Bool {
+            (detail == .full || requested == .background)
+                && date.timeIntervalSince(startedAt) < UsageCoordinator.sameMoment
+        }
+    }
+
+    @ObservationIgnored private var inFlight: [Agent: Fetch] = [:]
     /// Agents a refresh asked for while they were fetching, with the detail asked for. That fetch may
     /// predate what prompted the request, such as a user action, so each is fetched once more after it.
     @ObservationIgnored private var refetch: [Agent: FetchDetail] = [:]
@@ -78,35 +93,44 @@ public final class UsageCoordinator {
     ///
     /// A provider still busy from an earlier call isn't waited for. Instead, the call fetching it fetches
     /// it once more when it finishes, at the strongest detail asked for meanwhile, so the result doesn't
-    /// predate this request.
+    /// predate this request; unless the busy fetch is at least as detailed and started just now (see
+    /// `sameMoment`).
     public func refresh(detail: FetchDetail) async {
-        for agent in inFlight {
+        let requestedAt = now()
+        for (agent, fetch) in inFlight where !fetch.serves(detail, at: requestedAt) {
             refetch[agent] = refetch[agent] == .full ? .full : detail
         }
-        let due = providers.filter { !inFlight.contains($0.agent) }
+        let due = providers.filter { inFlight[$0.agent] == nil }
         guard !due.isEmpty else { return }
-        inFlight.formUnion(due.map(\.agent))
 
         var anySucceeded = false
         await withTaskGroup(of: (Agent, Result<[Account], any Error>).self) { group in
             for provider in due {
-                // A fetch starting now answers any earlier request for its agent.
-                refetch[provider.agent] = nil
-                Self.addFetch(provider, detail: detail, to: &group)
+                startFetch(provider, detail: detail, in: &group)
             }
             for await (agent, result) in group {
                 if apply(result, for: agent) { anySucceeded = true }
                 // A cancelled refresh leaves the request for the agent's next fetch.
-                if !Task.isCancelled, let again = refetch.removeValue(forKey: agent),
+                if !Task.isCancelled, let again = refetch[agent],
                     let provider = providers.first(where: { $0.agent == agent })
                 {
-                    Self.addFetch(provider, detail: again, to: &group)
+                    startFetch(provider, detail: again, in: &group)
                 } else {
-                    inFlight.remove(agent)
+                    inFlight[agent] = nil
                 }
             }
         }
         if anySucceeded { await persist() }
+    }
+
+    private func startFetch(
+        _ provider: any UsageProvider, detail: FetchDetail,
+        in group: inout TaskGroup<(Agent, Result<[Account], any Error>)>
+    ) {
+        inFlight[provider.agent] = Fetch(detail: detail, startedAt: now())
+        // A fetch starting now answers any earlier request for its agent.
+        refetch[provider.agent] = nil
+        Self.addFetch(provider, detail: detail, to: &group)
     }
 
     private static func addFetch(

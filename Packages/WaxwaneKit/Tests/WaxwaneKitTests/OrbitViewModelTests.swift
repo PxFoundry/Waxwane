@@ -234,6 +234,20 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(actionEvents(h).isEmpty)
     }
 
+    /// The panel opening fires two triggers close together (appearing, then its window becoming key);
+    /// together they ask for one detailed refresh.
+    @Test func panelOpeningAsksForOneRefresh() async {
+        let h = await makeHarness()
+        await h.model.panelOpened()
+        h.clock.advance(by: 0.2)
+        await h.model.panelOpened()
+        #expect(actionEvents(h) == ["refresh(full)", "refresh(full)"])
+
+        h.clock.advance(by: 30)
+        await h.model.panelOpened()
+        #expect(actionEvents(h) == ["refresh(full)", "refresh(full)", "refresh(full)", "refresh(full)"])
+    }
+
     @Test func toggleDisplayPersists() async {
         let h = await makeHarness()
         h.model.toggleDisplayMode()

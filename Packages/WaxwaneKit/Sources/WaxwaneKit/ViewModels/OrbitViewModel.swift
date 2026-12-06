@@ -16,6 +16,8 @@ public final class OrbitViewModel {
     private let claudeSwapState: @MainActor () -> ClaudeSwapInstallState?
     private let updateAvailable: @MainActor () -> String?
     private let now: () -> Date
+    /// When `panelOpened()` last asked for a refresh.
+    @ObservationIgnored private var lastPanelRefresh: Date?
     /// Autoupdating, so dates follow later changes to the locale, time zone and 12/24-hour setting.
     let formatter = UsageFormatter(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
 
@@ -95,6 +97,18 @@ public final class OrbitViewModel {
     /// Toggles from the display mode the change finds, so two quick toggles toggle twice.
     public func toggleDisplayMode() {
         updateSettings { $0.displayMode = $0.displayMode == .used ? .remaining : .used }
+    }
+
+    /// Triggers of `panelOpened()` this close together belong to one opening of the panel.
+    static let panelOpeningWindow: TimeInterval = 1
+
+    /// A detailed read, including Codex reset credits, for the panel opening. One opening fires two
+    /// triggers close together, appearing and its window becoming key, and only the first refreshes.
+    public func panelOpened() async {
+        let now = now()
+        if let last = lastPanelRefresh, now.timeIntervalSince(last) < Self.panelOpeningWindow { return }
+        lastPanelRefresh = now
+        await coordinator.refresh(detail: .full)
     }
 
     public func switchTo(_ id: AccountID) async {

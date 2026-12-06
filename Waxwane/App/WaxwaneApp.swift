@@ -54,8 +54,10 @@ private struct MenuBarPanel: View {
             onStatusAction: handle,
             legacyHandover: legacyHandover)
             .background(WindowReader { window = $0 })
+            // The first opening fires both triggers below, close together; the Orbit model refreshes
+            // once for them. The panel's window is kept between openings, so becoming key marks each
+            // later one.
             .onAppear(perform: environment.panelOpened)
-            // The panel's window is kept between openings, so becoming key marks each opening.
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
                 guard let window, note.object as? NSWindow === window else { return }
                 environment.panelOpened()

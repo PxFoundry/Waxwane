@@ -275,6 +275,44 @@ import Testing
         #expect(await claude.details == [.background, .full, .background])
     }
 
+    /// Two requests at almost the same moment, the second no stronger than the fetch already in flight,
+    /// make one fetch: that fetch can't predate whatever prompted the second.
+    @Test func requestJustAfterAnEqualFetchStartedDoesNotFetchAgain() async {
+        let clock = ManualClock(Self.now)
+        let gate = FetchGate()
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])], gate: gate)
+        let coordinator = UsageCoordinator(providers: [claude], cache: FakeSnapshotCache(), now: { clock.now() })
+
+        let first = Task { await coordinator.refresh(detail: .full) }
+        await gate.arrivals.wait(for: 1)
+        clock.advance(by: 0.1)
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        gate.open()
+        await first.value
+        #expect(await claude.details == [.full])
+    }
+
+    /// A request for more detail than the fetch in flight, or one that comes a while after it started,
+    /// still fetches again.
+    @Test func strongerOrLaterRequestStillFetchesAgain() async {
+        for (inFlight, requested, after) in [(FetchDetail.background, FetchDetail.full, 0.1), (.full, .full, 5)] {
+            let clock = ManualClock(Self.now)
+            let gate = FetchGate()
+            let claude = FakeUsageProvider(
+                agent: .claudeCode, results: [.success([account(.claudeCode, "a")])], gate: gate)
+            let coordinator = UsageCoordinator(providers: [claude], cache: FakeSnapshotCache(), now: { clock.now() })
+
+            let first = Task { await coordinator.refresh(detail: inFlight) }
+            await gate.arrivals.wait(for: 1)
+            clock.advance(by: after)
+            await coordinator.refresh(detail: requested)
+            gate.open()
+            await first.value
+            #expect(await claude.details == [inFlight, requested])
+        }
+    }
+
     /// Two refreshes that overlap save the cache one at a time, so the older snapshot can't land last.
     @Test func overlappingRefreshesSaveTheCacheInOrder() async {
         let fetchGate = FetchGate()
