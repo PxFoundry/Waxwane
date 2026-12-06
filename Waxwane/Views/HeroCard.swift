@@ -162,7 +162,7 @@ struct HeroCard: View {
     private var ring: some View {
         UsageRing(fraction: hero.ringFraction) {
             VStack(spacing: 1) {
-                Text(hero.ringText ?? "—")
+                Text(hero.ringText)
                     .font(Theme.ringValue)
                     .foregroundStyle(Theme.textStrong)
                 Text(hero.ringCaption)
@@ -175,14 +175,14 @@ struct HeroCard: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
-            labelledValue("5-hour reset", hero.fiveHourCountdown ?? "—")
+            labelledValue("5-hour reset", hero.fiveHourCountdown)
             if let absolute = hero.fiveHourAbsolute {
                 Text(absolute)
                     .font(Theme.caption)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.top, 5)
             }
-            labelledValue(hero.weeklyCaption, hero.weeklyText ?? "—")
+            labelledValue(hero.weeklyCaption, hero.weeklyText)
                 .padding(.top, 13)
             UsageBar(fraction: hero.weeklyFraction)
                 .padding(.top, 7)

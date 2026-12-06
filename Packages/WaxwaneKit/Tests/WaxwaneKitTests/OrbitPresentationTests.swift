@@ -149,17 +149,20 @@ import Testing
         #expect(h.ringFraction == 0)
         #expect(h.fiveHourCountdown == "reset, refreshing…")
         #expect(h.fiveHourAbsolute == nil)
-        #expect(h.weeklyText == nil)
+        #expect(h.weeklyText == "—")
         #expect(h.weeklyFraction == 0)
         #expect(h.weeklyResetLine == nil)
     }
 
+    /// With no reading, the card shows "—" for the ring, the countdown and the weekly value.
     @Test func heroWithoutWindows() {
         let h = hero(claude(1, active: true))
-        #expect(h.ringText == nil)
+        #expect(h.ringText == "—")
         #expect(h.ringFraction == 0)
-        #expect(h.fiveHourCountdown == nil)
+        #expect(h.fiveHourCountdown == "—")
         #expect(h.fiveHourAbsolute == nil)
+        #expect(h.weeklyText == "—")
+        #expect(h.weeklyFraction == 0)
     }
 
     @Test func heroExtras() {
@@ -305,8 +308,8 @@ import Testing
         #expect(r.title == "Codex · Main")
         let h = HeroCardModel(
             id: .codexMain, agent: .codex, agentTitle: "Codex", glyph: "◈", name: "Main", alias: nil,
-            isActive: false, isDisabled: false, activeTag: nil, pausedTag: nil, ringFraction: 0, ringText: nil,
-            ringCaption: "5h used", fiveHourCountdown: nil, fiveHourAbsolute: nil, weeklyText: nil,
+            isActive: false, isDisabled: false, activeTag: nil, pausedTag: nil, ringFraction: 0, ringText: "—",
+            ringCaption: "5h used", fiveHourCountdown: "—", fiveHourAbsolute: nil, weeklyText: "—",
             weeklyFraction: 0, weeklyCaption: "Weekly used", weeklyResetLine: nil, creditsChip: nil,
             creditsExpiry: nil, extraUsageLine: nil, scopedLines: [], statusNote: nil)
         #expect(h.name == "Main")

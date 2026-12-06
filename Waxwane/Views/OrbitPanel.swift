@@ -14,14 +14,18 @@ struct OrbitPanel: View {
     static let width: CGFloat = 400
     static let maxHeight: CGFloat = 640
     static let sideInset: CGFloat = 24
+    /// The gap above the account list.
+    private static let rowsTopPadding: CGFloat = 6
 
     /// Heights of the parts around the account list, which scrolls once the panel would pass `maxHeight`.
+    /// Zero until measured.
     @State private var topHeight: CGFloat = 0
     @State private var rowsHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { _ in
+        // Redraws as each minute starts, so countdowns stay current while the panel is open.
+        TimelineView(.everyMinute) { _ in
             content
         }
         .frame(width: Self.width)
@@ -49,13 +53,8 @@ struct OrbitPanel: View {
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { topHeight = $0 }
 
             if !model.rows.isEmpty {
-                ScrollView {
-                    rows
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { rowsHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(rowsHeight, max(0, Self.maxHeight - topHeight - footerHeight)))
-                .padding(.top, 6)
+                accountList
+                    .padding(.top, Self.rowsTopPadding)
             }
 
             PanelFooter(footer: model.footer, toggleDisplayMode: model.toggleDisplayMode)
@@ -161,6 +160,25 @@ struct OrbitPanel: View {
                 .buttonStyle(.plain)
                 .font(Theme.body)
                 .foregroundStyle(Theme.link)
+        }
+    }
+
+    /// The height left for the account list once the rest of the panel is in.
+    private var rowsAvailableHeight: CGFloat {
+        max(0, Self.maxHeight - topHeight - footerHeight - Self.rowsTopPadding)
+    }
+
+    /// The rows at their full height, scrolling only once they're measured taller than the room
+    /// left, so the first pass never shows an empty list.
+    @ViewBuilder private var accountList: some View {
+        let measuredRows = rows
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { rowsHeight = $0 }
+        if rowsHeight > rowsAvailableHeight {
+            ScrollView { measuredRows }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: rowsAvailableHeight)
+        } else {
+            measuredRows
         }
     }
 

@@ -17,15 +17,18 @@ public struct HeroCardModel: Equatable, Sendable {
     /// "Paused" for an account disabled for auto-switch, as on the account rows.
     public var pausedTag: String?
 
-    // 5-hour window; the text fields are nil when there's no reading.
+    /// Shown for a value there's no reading for.
+    public static let missingValue = "—"
+
+    // 5-hour window; `ringText` and `fiveHourCountdown` are `missingValue` when there's no reading.
     public var ringFraction: Double
-    public var ringText: String?
+    public var ringText: String
     public var ringCaption: String
-    public var fiveHourCountdown: String?
+    public var fiveHourCountdown: String
     public var fiveHourAbsolute: String?
 
-    // Weekly window
-    public var weeklyText: String?
+    // Weekly window; `weeklyText` is `missingValue` when there's no reading.
+    public var weeklyText: String
     public var weeklyFraction: Double
     public var weeklyCaption: String
     public var weeklyResetLine: String?
@@ -41,8 +44,8 @@ public struct HeroCardModel: Equatable, Sendable {
     public init(
         id: AccountID, agent: Agent, agentTitle: String, glyph: String, name: String, alias: String?,
         isActive: Bool, isDisabled: Bool, activeTag: String?, pausedTag: String?, ringFraction: Double,
-        ringText: String?, ringCaption: String, fiveHourCountdown: String?, fiveHourAbsolute: String?,
-        weeklyText: String?, weeklyFraction: Double, weeklyCaption: String, weeklyResetLine: String?,
+        ringText: String, ringCaption: String, fiveHourCountdown: String, fiveHourAbsolute: String?,
+        weeklyText: String, weeklyFraction: Double, weeklyCaption: String, weeklyResetLine: String?,
         creditsChip: String?, creditsExpiry: String?, extraUsageLine: String?, scopedLines: [String],
         statusNote: String?
     ) {
@@ -71,11 +74,11 @@ public struct HeroCardModel: Equatable, Sendable {
             w?.resetsAt.flatMap { $0 > now ? $0 : nil }
         }
 
-        let fiveHourCountdown: String? =
+        let fiveHourCountdown: String =
             if fiveHour?.isAwaitingRefresh == true {
                 "reset, refreshing…"
             } else {
-                futureReset(fiveHour).flatMap { formatter.countdown(to: $0, now: now) }
+                futureReset(fiveHour).flatMap { formatter.countdown(to: $0, now: now) } ?? missingValue
             }
 
         let weeklyResetLine = futureReset(weekly).flatMap { reset in
@@ -117,11 +120,11 @@ public struct HeroCardModel: Equatable, Sendable {
             activeTag: a.isActive ? "Active" : nil,
             pausedTag: a.isDisabled ? "Paused" : nil,
             ringFraction: fraction(fiveHour),
-            ringText: shown(fiveHour).map(formatter.percent),
+            ringText: shown(fiveHour).map(formatter.percent) ?? missingValue,
             ringCaption: display == .used ? "5h used" : "5h left",
             fiveHourCountdown: fiveHourCountdown,
             fiveHourAbsolute: futureReset(fiveHour).map { formatter.absolute($0, now: now) },
-            weeklyText: shown(weekly).map(formatter.percent),
+            weeklyText: shown(weekly).map(formatter.percent) ?? missingValue,
             weeklyFraction: fraction(weekly),
             weeklyCaption: display == .used ? "Weekly used" : "Weekly left",
             weeklyResetLine: weeklyResetLine,
