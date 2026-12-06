@@ -249,8 +249,7 @@ import WaxwaneKit
 
     // MARK: Shutdown
 
-    /// `AutoSwitchHost` has no deinit, so stop it explicitly or its `cswap auto` child outlives Waxwane.
-    /// A Codex sign-in in progress is cancelled too, which terminates its `codex login`.
+    /// Runs `AppShutdown` as Waxwane quits, which stops `cswap auto` and any `codex login`.
     /// SIGTERM (for example `kill` or `pkill`) is turned into an ordinary quit so this still runs.
     private func stopAutoSwitchOnTermination() {
         let autoSwitch = autoSwitch
@@ -260,10 +259,8 @@ import WaxwaneKit
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
-                coordinator.stop()
-                // Waits briefly for `cswap auto` to exit, so its pidfile record goes with it.
-                autoSwitch.shutDownForTermination(waitingUpTo: 2)
-                addAccount.cancelSignIn()
+                AppShutdown.shutDown(
+                    coordinator: coordinator, addAccount: addAccount, autoSwitch: autoSwitch, waitingUpTo: 2)
             }
         }
 
