@@ -111,7 +111,8 @@ private struct AddAccountWindow: View {
     }
 }
 
-/// Reports the window its view is placed in.
+/// Reports the window its view is placed in. AppKit can move the view during a SwiftUI update, so the
+/// report waits for the next turn of the main run loop rather than changing state mid-update.
 private struct WindowReader: NSViewRepresentable {
     var onChange: (NSWindow?) -> Void
 
@@ -128,7 +129,10 @@ private struct WindowReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            onChange?(window)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                onChange?(window)
+            }
         }
     }
 }
