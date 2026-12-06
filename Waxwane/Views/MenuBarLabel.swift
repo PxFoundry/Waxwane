@@ -5,6 +5,9 @@ import WaxwaneKit
 struct MenuBarLabel: View {
     var presentation: MenuBarPresentation
 
+    /// The menu bar's own appearance, light or dark, which the panel's dark scheme doesn't change.
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         HStack(spacing: 4) {
             moon
@@ -15,10 +18,12 @@ struct MenuBarLabel: View {
         .monospacedDigit()
     }
 
-    /// A menu bar label only draws images and text, so the glyph is rendered to an image first.
+    /// A menu bar label only draws images and text, so the glyph is rendered to an image first, in
+    /// the menu bar's colour scheme. It keeps its own colours rather than being a template image.
     private var moon: Image {
         let renderer = ImageRenderer(content: MoonGlyph(
-            fraction: presentation.glyphFraction, attention: presentation.attention))
+            fraction: presentation.glyphFraction, attention: presentation.attention)
+            .environment(\.colorScheme, colorScheme))
         renderer.scale = 2
         guard let image = renderer.nsImage else { return Image(systemName: "moon") }
         image.isTemplate = false

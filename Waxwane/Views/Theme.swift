@@ -29,6 +29,10 @@ enum Theme {
     static let link = Color(hex: 0xC3B4D4)
     /// The moon's unlit side.
     static let moonDark = Color(hex: 0x65587A)
+    /// The moon's lit side and outline on a light menu bar, where the design's lavender washes out.
+    static let moonLitOnLight = Color(hex: 0x5B4387)
+    /// The moon's unlit side on a light menu bar.
+    static let moonDarkOnLight = Color(hex: 0xD6CCE4)
     /// Attention states: auto-switch stopped, a stale reading.
     static let attention = Color.orange
 
