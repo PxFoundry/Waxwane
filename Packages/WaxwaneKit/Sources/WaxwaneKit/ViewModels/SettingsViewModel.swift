@@ -108,21 +108,6 @@ public final class SettingsViewModel {
         return save()
     }
 
-    @discardableResult
-    public func setRefreshInterval(_ interval: RefreshInterval) -> Task<Void, Never> {
-        update { $0.refreshInterval = interval }
-    }
-
-    @discardableResult
-    public func setAutoSwitchEnabled(_ on: Bool) -> Task<Void, Never> {
-        update { $0.autoSwitchEnabled = on }
-    }
-
-    @discardableResult
-    public func setStartAtLogin(_ on: Bool) -> Task<Void, Never> {
-        update { $0.startAtLogin = on }
-    }
-
     /// Sets Start at login to whether the login item is registered, which can change outside Waxwane,
     /// as in System Settings. One waiting for approval counts as on, and sets `loginItemNeedsApproval`.
     /// Saved without touching the login item, so it's never registered again from here. A build that

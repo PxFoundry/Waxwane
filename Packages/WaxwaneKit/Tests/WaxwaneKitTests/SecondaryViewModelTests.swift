@@ -251,7 +251,7 @@ private final class GatedHTTP: HTTPFetching {
         let h = makeSettings()
         h.coordinator.start(interval: .sixty)
         await h.sleeper.sleeps.wait(for: 1)
-        await h.model.setRefreshInterval(.thirty).value
+        await h.model.update { $0.refreshInterval = .thirty }.value
         await h.sleeper.sleeps.wait(for: 2)
         #expect(h.sleeper.durations == [.seconds(60), .seconds(30)])
         #expect(h.model.settings.refreshInterval == .thirty)
@@ -261,10 +261,10 @@ private final class GatedHTTP: HTTPFetching {
 
     @Test func autoSwitchToggleReachesHost() async {
         let h = makeSettings()
-        await h.model.setAutoSwitchEnabled(true).value
+        await h.model.update { $0.autoSwitchEnabled = true }.value
         #expect(h.autoSwitch.state == .starting || h.autoSwitch.state == .running)
         #expect(await h.store.load().autoSwitchEnabled)
-        await h.model.setAutoSwitchEnabled(false).value
+        await h.model.update { $0.autoSwitchEnabled = false }.value
         #expect(h.autoSwitch.state == .off)
         #expect(await h.store.load().autoSwitchEnabled == false)
     }
@@ -272,7 +272,7 @@ private final class GatedHTTP: HTTPFetching {
     @Test func startAtLoginFailureReverts() async {
         let h = makeSettings(loginFails: true, initial: WaxwaneSettings(startAtLogin: true))
         #expect(h.model.settings.startAtLogin)
-        await h.model.setStartAtLogin(false).value
+        await h.model.update { $0.startAtLogin = false }.value
         #expect(h.loginItem.calls == [false])
         #expect(h.model.settings.startAtLogin)
         #expect(await h.store.load().startAtLogin)
@@ -315,7 +315,7 @@ private final class GatedHTTP: HTTPFetching {
     /// A refused login item change reverts Start at login only, keeping an edit made meanwhile.
     @Test func loginItemRevertKeepsAnEditMadeMeanwhile() async {
         let h = makeSettings(loginFails: true, initial: WaxwaneSettings(startAtLogin: true))
-        h.model.setStartAtLogin(false)
+        h.model.update { $0.startAtLogin = false }
         h.model.update { $0.notificationsEnabled = false }
         await h.model.waitForPendingSaves()
         #expect(h.model.settings.startAtLogin)
@@ -329,7 +329,7 @@ private final class GatedHTTP: HTTPFetching {
     @Test func manyQuickEditsSaveTheLastOne() async {
         let h = makeSettings()
         for interval in [RefreshInterval.thirty, .fiveMinutes, .sixty, .thirty] {
-            h.model.setRefreshInterval(interval)
+            h.model.update { $0.refreshInterval = interval }
             h.model.update { $0.displayMode = $0.displayMode == .used ? .remaining : .used }
         }
         await h.model.waitForPendingSaves()
@@ -399,12 +399,12 @@ private final class GatedHTTP: HTTPFetching {
     /// Turning Start at login on when macOS wants approval says so; turning it off clears that.
     @Test func turningStartAtLoginOnThatNeedsApprovalSaysSo() async {
         let h = makeSettings(approvalOnRegister: true, initial: WaxwaneSettings(startAtLogin: false))
-        h.model.setStartAtLogin(true)
+        h.model.update { $0.startAtLogin = true }
         #expect(h.model.settings.startAtLogin)
         #expect(h.model.loginItemNeedsApproval)
         #expect(h.model.errorMessage == nil)
 
-        h.model.setStartAtLogin(false)
+        h.model.update { $0.startAtLogin = false }
         #expect(!h.model.loginItemNeedsApproval)
         #expect(h.loginItem.calls == [true, false])
         await h.model.waitForPendingSaves()
@@ -442,7 +442,7 @@ private final class GatedHTTP: HTTPFetching {
                 locator: FakeLocator(), http: FakeHTTP(#"{"info":{"version":"1.3.0"}}"#)),
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         await status.refresh(force: true)
-        await h.model.setRefreshInterval(.thirty).value
+        await h.model.update { $0.refreshInterval = .thirty }.value
         let saved = await h.store.load()
         #expect(saved.refreshInterval == .thirty)
         #expect(saved.latestClaudeSwapVersion == "1.3.0")
@@ -460,7 +460,7 @@ private final class GatedHTTP: HTTPFetching {
             settingsStore: h.store, autoSwitch: h.autoSwitch, now: { Date(timeIntervalSince1970: 1_796_000_000) })
         let refresh = Task { await status.refresh(force: true) }
         await http.arrivals.wait(for: 1)
-        await h.model.setRefreshInterval(.fiveMinutes).value
+        await h.model.update { $0.refreshInterval = .fiveMinutes }.value
         http.release()
         await refresh.value
         let saved = await h.store.load()
@@ -486,7 +486,7 @@ private final class GatedHTTP: HTTPFetching {
 
     @Test func startAtLoginSuccessSaves() async {
         let h = makeSettings()
-        await h.model.setStartAtLogin(false).value
+        await h.model.update { $0.startAtLogin = false }.value
         #expect(h.model.settings.startAtLogin == false)
         #expect(await h.store.load().startAtLogin == false)
         #expect(h.model.errorMessage == nil)
@@ -496,7 +496,7 @@ private final class GatedHTTP: HTTPFetching {
         let h = makeSettings(threshold: 90)
         await h.model.reload()
         #expect(h.model.threshold == 90)
-        await h.model.setAutoSwitchEnabled(true).value
+        await h.model.update { $0.autoSwitchEnabled = true }.value
         await h.spawner.spawns.wait(for: 1)
         await h.model.setThreshold(95)
         await h.spawner.spawns.wait(for: 2)
