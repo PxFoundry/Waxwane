@@ -5,6 +5,9 @@ options:
 packages:
   WaxwaneKit:
     path: Packages/WaxwaneKit
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.10.1
 targets:
   Waxwane:
     type: application
@@ -14,6 +17,7 @@ targets:
       - Waxwane
     dependencies:
       - package: WaxwaneKit
+      - package: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pxfoundry.waxwane
@@ -24,9 +28,11 @@ targets:
         ENABLE_APP_SANDBOX: NO
         CODE_SIGN_IDENTITY: "-"
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Waxwane/Info.plist
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_CFBundleDisplayName: Waxwane
         MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   Waxwane:

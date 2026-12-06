@@ -1,18 +1,22 @@
 import SwiftUI
 import WaxwaneKit
 
-/// Data age, the claude-swap update badge and the Used/Remaining toggle.
+/// Data age, the Waxwane and claude-swap update badges, and the Used/Remaining toggle.
 struct PanelFooter: View {
     var footer: FooterModel
     var toggleDisplayMode: () -> Void
+    /// Opens Sparkle's window for the Waxwane update.
+    var installAppUpdate: () -> Void = {}
+    /// Opens Settings, where claude-swap is updated.
+    var openClaudeSwapSettings: () -> Void = {}
 
     var body: some View {
-        // The badge sits beside the age when there's room, and on its own line when there isn't, so
+        // The badges sit beside the age when there's room, and on their own line when there isn't, so
         // nothing gets cut off.
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 updated
-                badge
+                badges
                 Spacer(minLength: 8)
                 displayToggle
             }
@@ -22,7 +26,7 @@ struct PanelFooter: View {
                     Spacer(minLength: 8)
                     displayToggle
                 }
-                badge
+                HStack(spacing: 6) { badges }
             }
         }
         .font(Theme.caption)
@@ -35,16 +39,27 @@ struct PanelFooter: View {
             .fixedSize()
     }
 
-    @ViewBuilder private var badge: some View {
+    @ViewBuilder private var badges: some View {
+        if let badge = footer.appUpdateBadge {
+            badgeButton(badge, action: installAppUpdate)
+        }
         if let badge = footer.updateBadge {
-            Text(badge)
+            badgeButton(badge, action: openClaudeSwapSettings)
+        }
+    }
+
+    private func badgeButton(_ text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
                 .font(Theme.small)
                 .foregroundStyle(Theme.accentSoft)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
                 .background(Theme.accent.opacity(0.16), in: Capsule())
-                .fixedSize()
+                .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     private var displayToggle: some View {
@@ -71,7 +86,7 @@ struct PanelFooter: View {
         PanelFooter(
             footer: FooterModel(
                 updatedText: "Updated 20m ago · stale", displayLabel: "Display: Remaining",
-                updateBadge: "cswap Update Available", isStale: true),
+                updateBadge: "cswap Update Available", appUpdateBadge: "Waxwane Update Available", isStale: true),
             toggleDisplayMode: {})
     }
     .frame(width: 352)

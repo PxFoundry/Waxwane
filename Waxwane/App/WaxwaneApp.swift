@@ -22,7 +22,9 @@ struct WaxwaneApp: App {
         .defaultLaunchBehavior(.suppressed)
 
         Settings {
-            SettingsView(model: environment.settings, claudeSwap: environment.claudeSwapStatus)
+            SettingsView(
+                model: environment.settings, claudeSwap: environment.claudeSwapStatus,
+                appUpdate: environment.appUpdate)
         }
 
         #if DEBUG
@@ -52,7 +54,8 @@ private struct MenuBarPanel: View {
             openSettings: openSettings,
             openAddAccount: openAddAccount,
             onStatusAction: handle,
-            legacyHandover: legacyHandover)
+            legacyHandover: legacyHandover,
+            installAppUpdate: environment.appUpdate.checkForUpdates)
             .background(WindowReader { window = $0 })
             // The first opening fires both triggers below, close together; the Orbit model refreshes
             // once for them. The panel's window is kept between openings, so becoming key marks each

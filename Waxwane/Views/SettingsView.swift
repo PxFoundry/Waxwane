@@ -7,6 +7,7 @@ import WaxwaneKit
 struct SettingsView: View {
     var model: SettingsViewModel
     var claudeSwap: ClaudeSwapStatusViewModel
+    var appUpdate: AppUpdateStatus
 
     @State private var removing: CodexHome?
     /// The removal alert's title, set when it's presented and kept while it animates away.
@@ -22,6 +23,7 @@ struct SettingsView: View {
             refreshSection
             autoSwitchSection
             generalSection
+            waxwaneSection
             Section("claude-swap") { ClaudeSwapSetupView(model: claudeSwap) }
             codexSection
             advancedSection
@@ -123,6 +125,33 @@ struct SettingsView: View {
                 }
             }
             .disabled(model.threshold == nil)
+        }
+    }
+
+    /// Waxwane's own version and updates, through Sparkle.
+    private var waxwaneSection: some View {
+        Section("Waxwane") {
+            if let version = about.versionText {
+                Text(version)
+            }
+            if let update = appUpdate.updateText {
+                HStack {
+                    Text(update)
+                        .foregroundStyle(Theme.accent)
+                    Spacer()
+                    Button("Install") { appUpdate.checkForUpdates() }
+                }
+            }
+            Button("Check for Updates") { appUpdate.checkForUpdates() }
+                .disabled(!appUpdate.canCheck)
+            Toggle(
+                "Check for updates automatically",
+                isOn: Binding(get: { appUpdate.automaticallyChecks }, set: { appUpdate.setAutomaticallyChecks($0) }))
+                .disabled(!appUpdate.isEnabled)
+            if let note = appUpdate.disabledNote {
+                Text(note)
+                    .foregroundStyle(Theme.textSecondary)
+            }
         }
     }
 

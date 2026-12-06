@@ -12,6 +12,8 @@ struct OrbitPanel: View {
     var onStatusAction: ((StatusAction) -> Void)?
     /// The offer to turn off claude-swap's own menu bar, shown under the status line while set.
     var legacyHandover: LegacyHandoverPrompt?
+    /// Opens Sparkle's window for the Waxwane update the footer badge shows.
+    var installAppUpdate: () -> Void = {}
 
     static let width: CGFloat = 400
     static let sideInset: CGFloat = 24
@@ -72,7 +74,9 @@ struct OrbitPanel: View {
                     .padding(.top, Self.rowsTopPadding)
             }
 
-            PanelFooter(footer: model.footer, toggleDisplayMode: model.toggleDisplayMode)
+            PanelFooter(
+                footer: model.footer, toggleDisplayMode: model.toggleDisplayMode,
+                installAppUpdate: installAppUpdate, openClaudeSwapSettings: openSettings)
                 .padding(.top, 21)
                 .padding(.bottom, 22)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { footerHeight = $0 }

@@ -15,6 +15,10 @@ import WaxwaneKit
     let settings: SettingsViewModel
     let addAccount: AddAccountViewModel
     let claudeSwapStatus: ClaudeSwapStatusViewModel
+    /// Whether a newer Waxwane is out, from Sparkle.
+    var appUpdate: AppUpdateStatus { appUpdater.status }
+
+    private let appUpdater: SparkleUpdater
 
     private let clock = MinuteClock()
     private let locator: ExecutableLocator
@@ -114,6 +118,8 @@ import WaxwaneKit
             loginItem: loginItem)
         settingsReference.model = settings
 
+        let appUpdater = SparkleUpdater()
+        self.appUpdater = appUpdater
         self.locator = locator
         self.overrides = overrides
         self.settingsStore = settingsStore
@@ -129,7 +135,8 @@ import WaxwaneKit
             settings: { settings.settings },
             updateSettings: { settings.update($0) },
             claudeSwapState: { claudeSwapStatus.installState },
-            updateAvailable: { claudeSwapStatus.updateAvailable })
+            updateAvailable: { claudeSwapStatus.updateAvailable },
+            appUpdateBadge: { appUpdater.status.badgeText })
         self.addAccount = AddAccountViewModel(actions: claude, enroller: enroller, coordinator: coordinator)
 
         stopAutoSwitchOnTermination()
