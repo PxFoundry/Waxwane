@@ -66,6 +66,28 @@ private func tempURL(_ name: String) -> URL {
 private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-switch: on"
 private let secondaryLegacyOff = "Menu bar service is not installed."
 
+/// Runs `cswap` for the status view model. The first `menubar --service-status` is held until the test
+/// releases it and then reports the menu bar installed; later ones report it not installed.
+private final class GatedLegacyRunner: ProcessRunning {
+    let legacyReads = Occurrences()
+    private let gate = Occurrences()
+
+    func releaseFirstLegacyRead() { gate.record() }
+
+    func run(_ command: Command) async throws -> ProcessResult {
+        let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
+        switch command.arguments {
+        case ["--version"]: return ok("cswap 1.2.0\n")
+        case ["menubar", "--service-status"]:
+            legacyReads.record()
+            guard legacyReads.count == 1 else { return ok(secondaryLegacyOff) }
+            await gate.wait(for: 1)
+            return ok(secondaryLegacyOn)
+        default: return ok("")
+        }
+    }
+}
+
 /// Holds every request until the test calls `release()`.
 private final class GatedHTTP: HTTPFetching {
     private let gate = Occurrences()
@@ -546,6 +568,8 @@ private final class GatedHTTP: HTTPFetching {
         let version: Mutex<String>
         /// Makes `cswap menubar --service-status` time out.
         let legacyFails = Mutex(false)
+        /// Makes `cswap menubar --uninstall-service` fail.
+        let uninstallFails = Mutex(false)
         init(legacy: String, version: String) {
             self.legacy = Mutex(legacy)
             self.version = Mutex(version)
@@ -555,7 +579,7 @@ private final class GatedHTTP: HTTPFetching {
     private func makeStatus(
         installed: String = "1.2.0", latest: String = "1.3.0", legacy: String = secondaryLegacyOff,
         locator: FakeLocator = FakeLocator(), uvInstallExit: Int32 = 0, httpBody: String? = nil,
-        settings: WaxwaneSettings = WaxwaneSettings()
+        settings: WaxwaneSettings = WaxwaneSettings(), settingsURL: URL? = nil
     ) async -> (StatusHarness, Script) {
         let script = Script(legacy: legacy, version: installed)
         let runner = FakeRunner(failure: { command in
@@ -567,6 +591,9 @@ private final class GatedHTTP: HTTPFetching {
             case "--version": return ok("cswap \(script.version.withLock { $0 })\n")
             case "menubar":
                 if command.arguments.contains("--uninstall-service") {
+                    if script.uninstallFails.withLock({ $0 }) {
+                        return ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("permission denied".utf8))
+                    }
                     script.legacy.withLock { $0 = secondaryLegacyOff }
                     return ok("")
                 }
@@ -578,7 +605,7 @@ private final class GatedHTTP: HTTPFetching {
         }
         let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#)
         let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http)
-        let store = SettingsStore(url: tempURL("settings.json"))
+        let store = SettingsStore(url: settingsURL ?? tempURL("settings.json"))
         try? await store.save(settings)
         let spawner = FakeAutoSpawner()
         let autoSwitch = AutoSwitchHost(
@@ -701,6 +728,65 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.runner.commands.contains { $0.arguments == ["menubar", "--uninstall-service"] })
     }
 
+    /// "Turn off" failing is reported for the handover prompt, and cleared by the next attempt.
+    @Test func failedTurnOffIsReportedForThePrompt() async {
+        let (h, script) = await makeStatus(legacy: secondaryLegacyOn)
+        h.autoSwitch.setEnabled(true)
+        await h.model.refresh(force: false)
+        script.uninstallFails.withLock { $0 = true }
+        await h.model.turnOffLegacyMenuBar()
+        #expect(h.model.turnOffError?.contains("permission denied") == true)
+        #expect(h.autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.legacyRunning))
+
+        script.uninstallFails.withLock { $0 = false }
+        await h.model.turnOffLegacyMenuBar()
+        #expect(h.model.turnOffError == nil)
+        #expect(h.model.legacy == .notInstalled)
+    }
+
+    /// A version check that can't be saved still shows the version found, and says it wasn't saved.
+    @Test func unsavableUpdateCheckIsReported() async throws {
+        let blocker = tempURL("not-a-directory")
+        try FileManager.default.createDirectory(
+            at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: blocker)
+        let (h, _) = await makeStatus(
+            installed: "1.2.0", latest: "1.3.0", settingsURL: blocker.appending(path: "settings.json"))
+        await h.model.refresh(force: false)
+        #expect(h.model.latestVersion == "1.3.0")
+        #expect(h.model.lastOutput?.hasPrefix("Couldn't save the update check: ") == true)
+
+        await h.model.checkForUpdates()
+        #expect(h.model.lastOutput?.hasPrefix("Update available (1.3.0). Couldn't save the update check: ") == true)
+    }
+
+    /// When two refreshes overlap, the one started last decides, whichever finishes last.
+    @Test func overlappingRefreshesKeepTheNewestResult() async {
+        let runner = GatedLegacyRunner()
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
+        let autoSwitch = AutoSwitchHost(
+            spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
+        autoSwitch.setEnabled(true)
+
+        // The first refresh reads claude-swap's menu bar as installed, but only after the second has
+        // read it as turned off.
+        let first = Task { await model.refresh(force: false) }
+        await runner.legacyReads.wait(for: 1)
+        await model.refresh(force: false)
+        #expect(model.legacy == .notInstalled)
+        runner.releaseFirstLegacyRead()
+        await first.value
+
+        #expect(model.legacy == .notInstalled)
+        #expect(!isBlocked(autoSwitch.state))
+        autoSwitch.setEnabled(false)
+    }
+
     @Test func upgradeUnchangedExplains() async {
         let (h, _) = await makeStatus(installed: "1.2.0")
         await h.model.upgrade()
@@ -785,7 +871,7 @@ private final class GatedHTTP: HTTPFetching {
         func invalidate() async { state.withLock { $0.invalidations += 1 } }
     }
 
-    private func makeSwitchable() async -> (ClaudeSwapStatusViewModel, AutoSwitchHost, SwitchableLocator) {
+    private func makeSwitchable() async -> (ClaudeSwapStatusViewModel, AutoSwitchHost, SwitchableLocator, FakeAutoSpawner) {
         let locator = SwitchableLocator()
         let runner = FakeRunner { command in
             let ok = { (out: String) in ProcessResult(exitCode: 0, stdout: Data(out.utf8), stderr: Data()) }
@@ -800,18 +886,19 @@ private final class GatedHTTP: HTTPFetching {
         }
         let store = SettingsStore(url: tempURL("settings.json"))
         try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
+        let spawner = FakeAutoSpawner()
         let autoSwitch = AutoSwitchHost(
-            spawner: FakeAutoSpawner(), locator: locator, notifier: RecordingNotifier(),
+            spawner: spawner, locator: locator, notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let model = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(runner: runner, locator: locator, http: FakeHTTP("{}")),
             settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
-        return (model, autoSwitch, locator)
+        return (model, autoSwitch, locator, spawner)
     }
 
     /// "Check again" finds a claude-swap installed from Terminal, so it forgets earlier misses first.
     @Test func checkAgainForgetsCachedLocations() async {
-        let (model, _, locator) = await makeSwitchable()
+        let (model, _, locator, _) = await makeSwitchable()
         await model.refresh(force: false)
         #expect(model.installState == .missing(uvAvailable: true))
         let before = locator.invalidations
@@ -823,7 +910,7 @@ private final class GatedHTTP: HTTPFetching {
 
     /// Auto-switch stopped with "cswap not found" starts once claude-swap is installed.
     @Test func installRestartsStoppedAutoSwitch() async {
-        let (model, autoSwitch, _) = await makeSwitchable()
+        let (model, autoSwitch, _, _) = await makeSwitchable()
         autoSwitch.setEnabled(true)
         await model.refresh(force: false)
         for await state in Observations({ autoSwitch.state }) where state == .stopped(reason: "cswap not found") {
@@ -832,6 +919,20 @@ private final class GatedHTTP: HTTPFetching {
         await model.install()
         #expect(model.installState == .installed(version: "1.2.0"))
         #expect(autoSwitch.state == .starting || autoSwitch.state == .running)
+    }
+
+    /// Installing again while auto-switch runs leaves the running engine alone.
+    @Test func installLeavesRunningAutoSwitchAlone() async {
+        let (model, autoSwitch, locator, spawner) = await makeSwitchable()
+        locator.install()
+        autoSwitch.setEnabled(true)
+        await model.refresh(force: false)
+        await spawner.spawns.wait(for: 1)
+        await model.install()
+        #expect(model.installState == .installed(version: "1.2.0"))
+        #expect(!spawner.processes[0].terminated)
+        #expect(spawner.commands.count == 1)
+        autoSwitch.setEnabled(false)
     }
 
     @Test func uvInstallSteps() async {

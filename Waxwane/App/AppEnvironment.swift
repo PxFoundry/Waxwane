@@ -193,13 +193,6 @@ import WaxwaneKit
         return !settings.settings.legacyHandoverDismissed
     }
 
-    /// The prompt's "Turn off" click is the user's confirmation. Turning it off refreshes claude-swap's
-    /// status, which unblocks auto-switch; an enabled host then starts.
-    func turnOffLegacyMenuBar() async {
-        await claudeSwapStatus.turnOffLegacyMenuBar()
-        autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
-    }
-
     func dismissLegacyHandover() {
         settings.update { $0.legacyHandoverDismissed = true }
     }
@@ -262,15 +255,16 @@ private final class ExecutableOverrides: Sendable {
     }
 }
 
-/// Changes once a minute. A TimelineView in the menu bar label redraws it continuously, which keeps
-/// the main thread busy, so the label observes this instead.
+/// Changes as each minute starts. A TimelineView in the menu bar label redraws it continuously, which
+/// keeps the main thread busy, so the label observes this instead.
 @MainActor @Observable private final class MinuteClock {
     private(set) var minute = Date.now
 
     init() {
         Task { [weak self] in
             while true {
-                try? await Task.sleep(for: .seconds(60))
+                // Worked out afresh each time, so the tick stays on the minute however long each sleep ran.
+                try? await Task.sleep(for: .seconds(MinuteBoundary.interval(after: .now)))
                 guard let self else { return }
                 self.minute = .now
             }

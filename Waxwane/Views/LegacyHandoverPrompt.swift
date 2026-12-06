@@ -4,6 +4,8 @@ import SwiftUI
 /// auto-switch (spec §7.4). "Turn off" is the user's confirmation.
 struct LegacyHandoverPrompt: View {
     var isBusy: Bool
+    /// Why the last "Turn off" failed, if it did.
+    var error: String?
     var turnOff: () -> Void
     var notNow: () -> Void
 
@@ -16,6 +18,12 @@ struct LegacyHandoverPrompt: View {
                 .font(Theme.caption)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let error {
+                Text("Couldn't turn it off: \(error)")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.attention)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 14) {
                 Spacer()
                 Button("Not now", action: notNow)
@@ -33,7 +41,15 @@ struct LegacyHandoverPrompt: View {
 }
 
 #Preview {
-    LegacyHandoverPrompt(isBusy: false, turnOff: {}, notNow: {})
+    LegacyHandoverPrompt(isBusy: false, error: nil, turnOff: {}, notNow: {})
+        .padding()
+        .frame(width: 400)
+        .background(Theme.panelBackground)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Turn off failed") {
+    LegacyHandoverPrompt(isBusy: false, error: "Permission denied", turnOff: {}, notNow: {})
         .padding()
         .frame(width: 400)
         .background(Theme.panelBackground)

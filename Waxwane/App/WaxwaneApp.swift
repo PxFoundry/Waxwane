@@ -64,9 +64,13 @@ private struct MenuBarPanel: View {
 
     private var legacyHandover: LegacyHandoverPrompt? {
         guard environment.showsLegacyHandover else { return nil }
+        let claudeSwapStatus = environment.claudeSwapStatus
+        // "Turn off" is the user's confirmation. Its refresh unblocks auto-switch, which then starts if
+        // it's on.
         return LegacyHandoverPrompt(
-            isBusy: environment.claudeSwapStatus.busy,
-            turnOff: { Task { await environment.turnOffLegacyMenuBar() } },
+            isBusy: claudeSwapStatus.busy,
+            error: claudeSwapStatus.turnOffError,
+            turnOff: { Task { await claudeSwapStatus.turnOffLegacyMenuBar() } },
             notNow: environment.dismissLegacyHandover)
     }
 

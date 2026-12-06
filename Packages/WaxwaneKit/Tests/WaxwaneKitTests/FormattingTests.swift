@@ -77,4 +77,14 @@ import Testing
         #expect(DisplayMode.remaining.value(130) == 0)
         #expect(DisplayMode.used.value(38) == 38)
     }
+
+    /// The menu bar's minute tick lands as the minute changes, not 60 seconds after launch.
+    @Test func minuteBoundaryIsTheStartOfTheNextMinute() {
+        #expect(MinuteBoundary.interval(after: utc("2026-12-05T12:16:30Z")) == 30)
+        #expect(MinuteBoundary.interval(after: utc("2026-12-05T12:16:59Z")) == 1)
+        #expect(MinuteBoundary.interval(after: now) == 60)
+        #expect(abs(MinuteBoundary.interval(after: now.addingTimeInterval(0.25)) - 59.75) < 0.0001)
+        // Before the reference date too.
+        #expect(MinuteBoundary.interval(after: utc("1999-12-31T23:59:45Z")) == 15)
+    }
 }

@@ -19,6 +19,8 @@ public final class ClaudeSwapStatusViewModel {
     public private(set) var legacy: LegacyMenuBarStatus?
     public private(set) var busy = false
     public private(set) var lastOutput: String?
+    /// Why the last "Turn off claude-swap's menu bar" failed, for the handover prompt; nil once it succeeds.
+    public private(set) var turnOffError: String?
 
     /// The newest version on PyPI, when claude-swap is installed and older than it.
     public var updateAvailable: String? {
@@ -35,6 +37,11 @@ public final class ClaudeSwapStatusViewModel {
     private let settingsStore: SettingsStore
     private let autoSwitch: AutoSwitchHost
     private let now: @Sendable () -> Date
+    /// The number of reads started of each kind. A read's result is applied only if no read of its
+    /// kind started after it, so overlapping reads can't leave an older result showing.
+    @ObservationIgnored private var installReads = 0
+    @ObservationIgnored private var versionReads = 0
+    @ObservationIgnored private var legacyReads = 0
 
     public init(
         manager: ClaudeSwapManager,
@@ -53,22 +60,17 @@ public final class ClaudeSwapStatusViewModel {
     /// Detects claude-swap, checks PyPI when a check is due or `force` is set, and reads the legacy
     /// menu bar status. Auto-switch is blocked while claude-swap's own menu bar service is installed, or
     /// when its status couldn't be read.
+    ///
+    /// When refreshes overlap, each result shown comes from the refresh that started last.
     public func refresh(force: Bool) async {
-        installState = await manager.detect()
-        await checkLatestVersion(force: force)
-
-        let status = await manager.legacyMenuBarStatus()
-        legacy = status
-        switch status {
-        case .installed: autoSwitch.setBlocked(AutoSwitchBlockReason.legacyRunning)
-        case .unknown: autoSwitch.setBlocked(AutoSwitchBlockReason.unchecked)
-        case .notInstalled: autoSwitch.setBlocked(nil)
-        }
+        await detect()
+        reportUnsavedCheck(await checkLatestVersion(force: force))
+        await readLegacyStatus()
     }
 
     /// The daily check (spec §7.4): asks PyPI for the latest version only when a check is due.
     public func checkForUpdatesIfDue() async {
-        await checkLatestVersion(force: false)
+        reportUnsavedCheck(await checkLatestVersion(force: false))
     }
 
     /// "Check for updates" in settings: detects the installed version and asks PyPI now, then says
@@ -76,16 +78,22 @@ public final class ClaudeSwapStatusViewModel {
     public func checkForUpdates() async {
         busy = true
         defer { busy = false }
-        installState = await manager.detect()
-        if let error = await checkLatestVersion(force: true) {
-            lastOutput = "Couldn't check for updates: \(userMessage(for: error))"
+        await detect()
+        let check = await checkLatestVersion(force: true)
+        var output: String?
+        if let error = check.fetchError {
+            output = "Couldn't check for updates: \(userMessage(for: error))"
         } else if let update = updateAvailable {
-            lastOutput = "Update available (\(update))."
+            output = "Update available (\(update))."
         } else if case .installed(let version)? = installState {
-            lastOutput = "claude-swap \(version) is up to date."
+            output = "claude-swap \(version) is up to date."
         } else {
-            lastOutput = latestVersion.map { "The latest claude-swap is \($0)." }
+            output = latestVersion.map { "The latest claude-swap is \($0)." }
         }
+        if let saveError = check.saveError {
+            output = [output, Self.unsavedCheckText(saveError)].compactMap { $0 }.joined(separator: " ")
+        }
+        lastOutput = output
     }
 
     /// "Check again" after installing by hand: forgets earlier lookups, so a claude-swap or uv
@@ -95,8 +103,8 @@ public final class ClaudeSwapStatusViewModel {
         await refresh(force: false)
     }
 
-    /// Installs claude-swap, then refreshes and restarts auto-switch, which stopped with "cswap not
-    /// found" if it was on. The restart does nothing while auto-switch is off or blocked.
+    /// Installs claude-swap, then refreshes and restarts auto-switch if it stopped, as with "cswap not
+    /// found" while it was on. Auto-switch that the refresh unblocked, or that was running, is left alone.
     ///
     /// The install's output shows in `lastOutput` line by line as it arrives (spec §7.4), stderr's
     /// progress and stdout alike, and stays there once it finishes. If it fails, the error replaces it.
@@ -127,7 +135,9 @@ public final class ClaudeSwapStatusViewModel {
             return
         }
         await refresh(force: false)
-        autoSwitch.restart()
+        if case .stopped = autoSwitch.state {
+            autoSwitch.restart()
+        }
     }
 
     public func upgrade() async {
@@ -147,37 +157,89 @@ public final class ClaudeSwapStatusViewModel {
         await refresh(force: true)
     }
 
+    private func detect() async {
+        installReads += 1
+        let read = installReads
+        let state = await manager.detect()
+        guard read == installReads else { return }
+        installState = state
+    }
+
+    private func readLegacyStatus() async {
+        legacyReads += 1
+        let read = legacyReads
+        let status = await manager.legacyMenuBarStatus()
+        guard read == legacyReads else { return }
+        legacy = status
+        switch status {
+        case .installed: autoSwitch.setBlocked(AutoSwitchBlockReason.legacyRunning)
+        case .unknown: autoSwitch.setBlocked(AutoSwitchBlockReason.unchecked)
+        case .notInstalled: autoSwitch.setBlocked(nil)
+        }
+    }
+
+    private struct VersionCheck {
+        /// Why PyPI couldn't be asked.
+        var fetchError: (any Error)?
+        /// Why the version found, and the time of the check, couldn't be saved.
+        var saveError: (any Error)?
+    }
+
     /// Asks PyPI for the latest version when `force` is set or a check is due, and records it with the
-    /// check time. A failed check keeps the last known version, leaves the check due and returns the error.
-    @discardableResult
-    private func checkLatestVersion(force: Bool) async -> (any Error)? {
-        var persisted = await settingsStore.load()
-        var failure: (any Error)?
+    /// check time. A failed check keeps the last known version and leaves the check due. A check that
+    /// can't be saved still shows the version found, and stays due.
+    private func checkLatestVersion(force: Bool) async -> VersionCheck {
+        versionReads += 1
+        let read = versionReads
+        var check = VersionCheck()
+        let persisted = await settingsStore.load()
+        var latest = persisted.latestClaudeSwapVersion
         if force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) {
             do {
-                let latest = try await manager.latestVersion()
+                let found = try await manager.latestVersion()
+                latest = found
                 let checkedAt = now()
-                // Only these two fields are written, so a setting changed during the fetch survives.
-                persisted = (try? await settingsStore.update {
-                    $0.latestClaudeSwapVersion = latest
-                    $0.lastUpdateCheck = checkedAt
-                }) ?? persisted
+                do {
+                    // Only these two fields are written, so a setting changed during the fetch survives.
+                    try await settingsStore.update {
+                        $0.latestClaudeSwapVersion = found
+                        $0.lastUpdateCheck = checkedAt
+                    }
+                } catch {
+                    check.saveError = error
+                }
             } catch {
-                failure = error
+                check.fetchError = error
             }
         }
-        latestVersion = persisted.latestClaudeSwapVersion
-        return failure
+        if read == versionReads {
+            latestVersion = latest
+        }
+        return check
+    }
+
+    private func reportUnsavedCheck(_ check: VersionCheck) {
+        if let saveError = check.saveError {
+            lastOutput = Self.unsavedCheckText(saveError)
+        }
+    }
+
+    private static func unsavedCheckText(_ error: any Error) -> String {
+        "Couldn't save the update check: \(userMessage(for: error))"
     }
 
     /// Uninstalls claude-swap's menu bar service, which frees auto-switch for Waxwane.
+    /// A failure shows in `turnOffError` as well as `lastOutput`.
     public func turnOffLegacyMenuBar() async {
         busy = true
         defer { busy = false }
+        turnOffError = nil
         do {
             try await manager.uninstallLegacyMenuBar()
         } catch {
-            lastOutput = userMessage(for: error)
+            let message = userMessage(for: error)
+            lastOutput = message
+            turnOffError = message
             return
         }
         await refresh(force: false)
