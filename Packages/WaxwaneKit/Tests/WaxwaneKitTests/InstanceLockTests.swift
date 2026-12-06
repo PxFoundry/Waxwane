@@ -23,11 +23,15 @@ import Testing
     @Test func releasingTheLockLetsTheNextInstanceTakeIt() throws {
         let url = try temporary.make().appending(path: "instance.lock")
 
-        var first: InstanceLock.Acquisition? = try InstanceLock.acquire(at: url)
-        #expect(first?.lock != nil)
-        first = nil
+        do {
+            // Checked through a Bool: an expectation's captured values can keep the lock alive after
+            // this scope, until an autorelease pool drains.
+            let acquired = try InstanceLock.acquire(at: url).lock != nil
+            #expect(acquired)
+        }
 
-        #expect(try InstanceLock.acquire(at: url).lock != nil)
+        let next = try InstanceLock.acquire(at: url).lock != nil
+        #expect(next)
     }
 
     /// The lock's descriptor closes in children, so a `cswap auto` that outlives Waxwane can't keep
