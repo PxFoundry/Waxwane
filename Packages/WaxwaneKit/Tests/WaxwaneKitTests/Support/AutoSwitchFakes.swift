@@ -170,3 +170,17 @@ final class ManualClock: Sendable {
         current.withLock { $0.addTimeInterval(seconds) }
     }
 }
+
+/// Gives every pid the start time `pid` seconds after a fixed moment, so pidfiles can be written for
+/// fake children without looking at real processes. Never signals anything.
+struct FakeStartTimes: ProcessInspecting {
+    static func startTime(of pid: pid_t) -> ProcessStartTime {
+        ProcessStartTime(seconds: 1_796_000_000 + Int64(pid), microseconds: 250)
+    }
+
+    func isAlive(_ pid: pid_t) -> Bool { true }
+    func startTime(of pid: pid_t) -> ProcessStartTime? { Self.startTime(of: pid) }
+    func commandLine(of pid: pid_t) -> (executable: String, arguments: [String])? { nil }
+    func parent(of pid: pid_t) -> pid_t? { nil }
+    func signal(_ pid: pid_t, _ signal: Int32) {}
+}

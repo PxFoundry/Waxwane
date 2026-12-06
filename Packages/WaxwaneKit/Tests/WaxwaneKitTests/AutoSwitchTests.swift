@@ -16,13 +16,30 @@ import Testing
         #"{"schemaVersion":1,"event":"error","ts":"t","message":"\#(message)","transient":true}"#
     }
 
-    private struct Harness {
+    /// Removes its pidfile when the test is done with it.
+    private final class Harness {
         let host: AutoSwitchHost
         let spawner: FakeAutoSpawner
         let notifier: RecordingNotifier
         let sleeper: InstantSleeper
         let switches: Occurrences
         let pidFile: AutoSwitchPIDFile
+
+        init(
+            host: AutoSwitchHost, spawner: FakeAutoSpawner, notifier: RecordingNotifier, sleeper: InstantSleeper,
+            switches: Occurrences, pidFile: AutoSwitchPIDFile
+        ) {
+            self.host = host
+            self.spawner = spawner
+            self.notifier = notifier
+            self.sleeper = sleeper
+            self.switches = switches
+            self.pidFile = pidFile
+        }
+
+        deinit {
+            try? FileManager.default.removeItem(at: pidFile.url)
+        }
     }
 
     private func makeHost(
@@ -30,13 +47,15 @@ import Testing
         locator: FakeLocator = FakeLocator(),
         clock: ManualClock = ManualClock(),
         sleep: (@Sendable (Duration) async throws -> Void)? = nil,
-        outputGrace: Duration = .seconds(2)
+        outputGrace: Duration = .seconds(2),
+        reapOrphans: @escaping @Sendable () async -> Void = {}
     ) -> Harness {
         let notifier = RecordingNotifier()
         let sleeper = InstantSleeper()
         let switches = Occurrences()
         let pidFile = AutoSwitchPIDFile(
-            url: FileManager.default.temporaryDirectory.appending(path: "waxwane-auto-\(UUID().uuidString).pid"))
+            url: FileManager.default.temporaryDirectory.appending(path: "waxwane-auto-\(UUID().uuidString).pid"),
+            inspector: FakeStartTimes())
         let host = AutoSwitchHost(
             spawner: spawner,
             locator: locator,
@@ -45,6 +64,7 @@ import Testing
             now: { clock.now() },
             sleep: sleep ?? { try await sleeper.sleep($0) },
             outputGrace: outputGrace,
+            reapOrphans: reapOrphans,
             onSwitch: { switches.record() }
         )
         return Harness(
@@ -243,11 +263,13 @@ import Testing
 
     /// A grandchild holding stdout open doesn't hide the child's exit: the host restarts as usual.
     @Test func exitIsSeenWhileOutputStaysOpen() async {
-        let h = makeHost(outputGrace: .milliseconds(50))
+        let h = makeHost(outputGrace: .milliseconds(200))
         h.host.setEnabled(true)
         await h.spawner.spawns.wait(for: 1)
 
+        // Events before the exit are handled; waiting for this one keeps the test off the grace period.
         h.spawner.processes[0].emit(Self.warningLine)
+        await h.notifier.posts.wait(for: 1)
         h.spawner.processes[0].exit(1, closingOutput: false)
         await h.spawner.spawns.wait(for: 2)
         #expect(h.sleeper.durations == [.seconds(1)])
@@ -372,11 +394,11 @@ import Testing
         let h = makeHost()
         h.host.setEnabled(true)
         await h.spawner.spawns.wait(for: 1)
-        #expect(h.pidFile.read() == 1000)
+        #expect(h.pidFile.read() == .init(pid: 1000, startTime: FakeStartTimes.startTime(of: 1000)))
 
         h.host.restart()
         await h.spawner.spawns.wait(for: 2)
-        #expect(h.pidFile.read() == 1001)
+        #expect(h.pidFile.read() == .init(pid: 1001, startTime: FakeStartTimes.startTime(of: 1001)))
 
         h.host.setEnabled(false)
         await h.host.waitForRetiredSupervisors()
@@ -391,7 +413,7 @@ import Testing
 
         h.host.setBlocked("claude-swap menu bar is running")
         await yieldToHost()
-        #expect(h.pidFile.read() == 77)
+        #expect(h.pidFile.read()?.pid == 77)
 
         h.spawner.processes[0].exit(FakeAutoProcess.terminatedStatus)
         await h.host.waitForRetiredSupervisors()
@@ -405,12 +427,58 @@ import Testing
         })
         h.host.setEnabled(true)
         await h.spawner.spawns.wait(for: 1)
-        #expect(h.pidFile.read() == 55)
+        #expect(h.pidFile.read()?.pid == 55)
 
         h.spawner.processes[0].exit(1)
         await waitForState(h.host, .starting)
         #expect(h.pidFile.read() == nil)
         h.host.setEnabled(false)
+    }
+
+    /// The first spawn waits for the launch's orphan reap, so the host can't start a second engine
+    /// beside one an earlier Waxwane left running, whatever order startup runs in.
+    @Test func firstSpawnWaitsForTheOrphanReap() async {
+        let reaps = Occurrences()
+        let reapFinished = Occurrences()
+        let h = makeHost(reapOrphans: {
+            reaps.record()
+            await reapFinished.wait(for: 1)
+        })
+        h.host.setEnabled(true)
+        await reaps.wait(for: 1)
+        await yieldToHost()
+        #expect(h.spawner.commands.isEmpty)
+
+        reapFinished.record()
+        await h.spawner.spawns.wait(for: 1)
+        h.host.restart()
+        await h.spawner.spawns.wait(for: 2)
+        #expect(reaps.count == 1)
+        h.host.setEnabled(false)
+    }
+
+    /// On quit the host waits briefly for the child to exit, then removes its record.
+    @Test func shutDownForTerminationRemovesTheRecordOnceTheChildHasExited() async {
+        let h = makeHost()
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+        #expect(h.pidFile.read()?.pid == 1000)
+
+        h.host.shutDownForTermination(waitingUpTo: 5)
+        #expect(h.spawner.processes[0].terminated)
+        #expect(h.host.state == .off)
+        #expect(h.pidFile.read() == nil)
+    }
+
+    /// A child that doesn't exit in time keeps its record, for the next launch to deal with.
+    @Test func shutDownForTerminationKeepsTheRecordOfAChildStillRunning() async {
+        let h = makeHost(spawner: FakeAutoSpawner { _ in FakeAutoProcess(exitsOnTerminate: false, processIdentifier: 77) })
+        h.host.setEnabled(true)
+        await h.spawner.spawns.wait(for: 1)
+
+        h.host.shutDownForTermination(waitingUpTo: 0.1)
+        #expect(h.pidFile.read()?.pid == 77)
+        h.spawner.processes[0].exit(FakeAutoProcess.terminatedStatus)
     }
 
     // MARK: Enabling and blocking

@@ -1,8 +1,20 @@
 import Darwin
 
+/// When a process started. With the pid, it identifies the process even after the pid is reused.
+public struct ProcessStartTime: Equatable, Sendable {
+    public var seconds: Int64
+    public var microseconds: Int64
+
+    public init(seconds: Int64, microseconds: Int64) {
+        self.seconds = seconds
+        self.microseconds = microseconds
+    }
+}
+
 /// Read-only facts about running processes, and a way to signal one.
 public protocol ProcessInspecting: Sendable {
     func isAlive(_ pid: pid_t) -> Bool
+    func startTime(of pid: pid_t) -> ProcessStartTime?
     /// The process's executable path and arguments (`argv`, including `argv[0]`), or nil if they can't be read.
     func commandLine(of pid: pid_t) -> (executable: String, arguments: [String])?
     func parent(of pid: pid_t) -> pid_t?
@@ -43,12 +55,23 @@ public struct SystemProcessInspector: ProcessInspecting {
         return (executable, arguments)
     }
 
+    public func startTime(of pid: pid_t) -> ProcessStartTime? {
+        guard let info = info(pid) else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return ProcessStartTime(seconds: Int64(start.tv_sec), microseconds: Int64(start.tv_usec))
+    }
+
     public func parent(of pid: pid_t) -> pid_t? {
+        info(pid)?.kp_eproc.e_ppid
+    }
+
+    private func info(_ pid: pid_t) -> kinfo_proc? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        // A pid with no process gives success with nothing copied.
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        return info.kp_eproc.e_ppid
+        return info
     }
 
     public func signal(_ pid: pid_t, _ signal: Int32) {

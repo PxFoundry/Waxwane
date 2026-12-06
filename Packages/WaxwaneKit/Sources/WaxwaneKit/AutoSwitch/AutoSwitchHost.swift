@@ -30,6 +30,7 @@ public final class AutoSwitchHost {
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     private let outputGrace: Duration
+    private let reapOrphans: @Sendable () async -> Void
     private let onSwitch: @MainActor () -> Void
 
     @ObservationIgnored private var enabled = false
@@ -44,12 +45,16 @@ public final class AutoSwitchHost {
     @ObservationIgnored private var lastHaltedChildExit: Task<Void, Never>?
     /// Ends once every supervisor `halt()` has given up, and each halted child has exited.
     @ObservationIgnored private var retiredWork: Task<Void, Never>?
+    /// The one-time `reapOrphans`, which every spawn waits for.
+    @ObservationIgnored private var orphanReap: Task<Void, Never>?
 
     /// - Parameters:
     ///   - pidFile: Where to record the running child's pid; nil records nothing.
     ///   - sleep: Waits out the backoff between restarts.
     ///   - outputGrace: How long the child's output may stay open after it exits, as when a grandchild
     ///     holds it, before the host stops reading and treats the exit as final.
+    ///   - reapOrphans: Stops any `cswap auto` an earlier Waxwane left running. It runs once, before the
+    ///     first spawn, which waits for it.
     public init(
         spawner: any ProcessSpawning,
         locator: any ExecutableLocating,
@@ -58,6 +63,7 @@ public final class AutoSwitchHost {
         now: @escaping @Sendable () -> Date = Date.init,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         outputGrace: Duration = .seconds(2),
+        reapOrphans: @escaping @Sendable () async -> Void = {},
         onSwitch: @escaping @MainActor () -> Void
     ) {
         self.spawner = spawner
@@ -67,6 +73,7 @@ public final class AutoSwitchHost {
         self.now = now
         self.sleep = sleep
         self.outputGrace = outputGrace
+        self.reapOrphans = reapOrphans
         self.onSwitch = onSwitch
     }
 
@@ -142,6 +149,26 @@ public final class AutoSwitchHost {
         }
     }
 
+    /// For quitting: turns auto-switch off and blocks for up to `timeout` while the child exits, so its
+    /// pidfile record can be removed. A child still running after that keeps its record, which the
+    /// next launch checks.
+    public func shutDownForTermination(waitingUpTo timeout: TimeInterval) {
+        let child = child
+        enabled = false
+        halt()
+        state = .off
+        guard let child else { return }
+        let exited = DispatchSemaphore(value: 0)
+        // Off the main actor, which this blocks; the child's exit doesn't need it.
+        Task.detached {
+            _ = await child.waitForExit()
+            exited.signal()
+        }
+        if exited.wait(timeout: .now() + timeout) == .success {
+            pidFile?.clear(child.processIdentifier)
+        }
+    }
+
     /// Returns once every supervisor given up so far has finished and every halted child has exited.
     /// Tests use it to check that nothing more happens after a halt.
     func waitForRetiredSupervisors() async {
@@ -153,6 +180,7 @@ public final class AutoSwitchHost {
     }
 
     private func supervise(generation: Int) async {
+        await reapOrphansOnce()
         var failures = 0
         while isCurrent(generation) {
             guard let executable = await locator.locate(.cswap) else {
@@ -196,6 +224,15 @@ public final class AutoSwitchHost {
                 return
             }
         }
+    }
+
+    /// Runs `reapOrphans` the first time it's called; every call returns once that run has finished.
+    private func reapOrphansOnce() async {
+        if orphanReap == nil {
+            let reapOrphans = reapOrphans
+            orphanReap = Task { await reapOrphans() }
+        }
+        await orphanReap?.value
     }
 
     /// Handles the child's events until it exits, and returns its exit status.

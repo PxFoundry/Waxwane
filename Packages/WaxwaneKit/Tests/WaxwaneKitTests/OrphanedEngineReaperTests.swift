@@ -12,6 +12,7 @@ private final class FakeProcessTable: ProcessInspecting {
         var parent: pid_t
         /// Signals the process exits on; others are ignored, like a child that traps SIGTERM.
         var exitsOn: Set<Int32> = [SIGTERM, SIGKILL]
+        var startTime = OrphanedEngineReaperTests.started
     }
 
     private let state: Mutex<(entries: [pid_t: Entry], signals: [String])>
@@ -24,6 +25,10 @@ private final class FakeProcessTable: ProcessInspecting {
 
     func isAlive(_ pid: pid_t) -> Bool {
         state.withLock { $0.entries[pid] != nil }
+    }
+
+    func startTime(of pid: pid_t) -> ProcessStartTime? {
+        state.withLock { $0.entries[pid]?.startTime }
     }
 
     func commandLine(of pid: pid_t) -> (executable: String, arguments: [String])? {
@@ -43,16 +48,19 @@ private final class FakeProcessTable: ProcessInspecting {
 }
 
 @Suite struct OrphanedEngineReaperTests {
+    static let started = ProcessStartTime(seconds: 1_796_000_000, microseconds: 42)
+    /// A record of pid 500 started at `started`.
+    private static let record = "500 1796000000 42\n"
     private static let python = "/Users/test/.local/share/uv/tools/claude-swap/bin/python3"
     private static let cswapAuto = [python, "/Users/test/.local/bin/cswap", "auto", "--json"]
     private static let waxwane = FakeProcessTable.Entry(
         executable: "/Applications/Waxwane.app/Contents/MacOS/Waxwane",
         arguments: ["/Applications/Waxwane.app/Contents/MacOS/Waxwane"], parent: 1)
 
-    private func pidFile(_ contents: String?) throws -> AutoSwitchPIDFile {
+    private func pidFile(_ contents: String?, inspector: any ProcessInspecting = FakeProcessTable([:])) throws -> AutoSwitchPIDFile {
         let url = FileManager.default.temporaryDirectory.appending(path: "waxwane-reaper-\(UUID().uuidString).pid")
         if let contents { try Data(contents.utf8).write(to: url) }
-        return AutoSwitchPIDFile(url: url)
+        return AutoSwitchPIDFile(url: url, inspector: inspector)
     }
 
     private func reaper(_ file: AutoSwitchPIDFile, _ table: FakeProcessTable) -> OrphanedEngineReaper {
@@ -64,7 +72,8 @@ private final class FakeProcessTable: ProcessInspecting {
     }
 
     @Test func stopsAnOrphanedCswapAuto() async throws {
-        let file = try pidFile("500\n")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([500: .init(executable: Self.python, arguments: Self.cswapAuto, parent: 1)])
         #expect(await reaper(file, table).reap())
         #expect(table.signals == ["TERM 500"])
@@ -75,7 +84,8 @@ private final class FakeProcessTable: ProcessInspecting {
     /// An orphan's parent might be anything but a running Waxwane, such as a shell or a dead Waxwane's
     /// reused pid.
     @Test func stopsCswapAutoWhoseParentIsNotWaxwane() async throws {
-        let file = try pidFile("500")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([
             500: .init(executable: Self.python, arguments: Self.cswapAuto, parent: 400),
             400: .init(executable: "/bin/zsh", arguments: ["-zsh"], parent: 1),
@@ -85,7 +95,8 @@ private final class FakeProcessTable: ProcessInspecting {
     }
 
     @Test func killsAnOrphanThatIgnoresSIGTERM() async throws {
-        let file = try pidFile("500")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([
             500: .init(executable: "/usr/local/bin/cswap", arguments: ["cswap", "auto", "--json"], parent: 1, exitsOn: [SIGKILL]),
         ])
@@ -96,7 +107,8 @@ private final class FakeProcessTable: ProcessInspecting {
 
     /// Another running Waxwane owns this engine, so it and its record are left alone.
     @Test func leavesTheChildOfARunningWaxwane() async throws {
-        let file = try pidFile("500")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([
             500: .init(executable: Self.python, arguments: Self.cswapAuto, parent: 300),
             300: Self.waxwane,
@@ -114,7 +126,8 @@ private final class FakeProcessTable: ProcessInspecting {
         ["/bin/sh", "-c", "cswap auto"],
     ])
     func leavesAProcessThatIsNotCswapAuto(_ arguments: [String]) async throws {
-        let file = try pidFile("500")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([500: .init(executable: arguments[0], arguments: arguments, parent: 1)])
         #expect(!(await reaper(file, table).reap()))
         #expect(table.signals.isEmpty)
@@ -122,16 +135,53 @@ private final class FakeProcessTable: ProcessInspecting {
     }
 
     @Test func forgetsAPidThatIsNoLongerRunning() async throws {
-        let file = try pidFile("500")
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
         let table = FakeProcessTable([:])
         #expect(!(await reaper(file, table).reap()))
         #expect(table.signals.isEmpty)
         #expect(!exists(file))
     }
 
-    @Test(arguments: [nil, "", "garbage", "1", "0", "-5"])
+    /// The pid now belongs to a later `cswap auto`, such as one the user started; its start time differs.
+    @Test func leavesAReusedPidThatStartedLater() async throws {
+        let file = try pidFile(Self.record)
+        defer { file.remove() }
+        var entry = FakeProcessTable.Entry(executable: Self.python, arguments: Self.cswapAuto, parent: 1)
+        entry.startTime = ProcessStartTime(seconds: 1_796_100_000, microseconds: 42)
+        let table = FakeProcessTable([500: entry])
+        #expect(!(await reaper(file, table).reap()))
+        #expect(table.signals.isEmpty)
+        #expect(!exists(file))
+    }
+
+    /// A record without a start time, from an earlier Waxwane, can't tell the orphan from a reused pid.
+    @Test func treatsARecordWithoutAStartTimeAsStale() async throws {
+        let file = try pidFile("500\n")
+        defer { file.remove() }
+        let table = FakeProcessTable([500: .init(executable: Self.python, arguments: Self.cswapAuto, parent: 1)])
+        #expect(!(await reaper(file, table).reap()))
+        #expect(table.signals.isEmpty)
+        #expect(!exists(file))
+    }
+
+    @Test func pidFileRecordsTheStartTime() throws {
+        let table = FakeProcessTable([500: .init(executable: Self.python, arguments: Self.cswapAuto, parent: 1)])
+        let file = try pidFile(nil, inspector: table)
+        defer { file.remove() }
+        file.record(500)
+        #expect(file.read() == .init(pid: 500, startTime: Self.started))
+        #expect(try String(contentsOf: file.url, encoding: .utf8) == Self.record)
+
+        // A child that has already gone leaves no record.
+        file.record(600)
+        #expect(file.read() == nil)
+    }
+
+    @Test(arguments: [nil, "", "garbage", "1", "0", "-5", "500 12", "500 x 3"])
     func ignoresAMissingOrUnusablePidFile(_ contents: String?) async throws {
         let file = try pidFile(contents)
+        defer { file.remove() }
         let table = FakeProcessTable([
             1: .init(executable: "/sbin/launchd", arguments: ["/sbin/launchd"], parent: 0),
         ])
@@ -167,6 +217,9 @@ private final class FakeProcessTable: ProcessInspecting {
         let inspector = SystemProcessInspector()
 
         #expect(inspector.isAlive(pid))
+        let started = try #require(inspector.startTime(of: pid))
+        #expect(inspector.startTime(of: pid) == started)
+        #expect(Double(started.seconds) <= Date().timeIntervalSince1970)
         let commandLine = try #require(inspector.commandLine(of: pid))
         #expect(commandLine.executable == "/bin/sleep")
         #expect(commandLine.arguments == ["/bin/sleep", "30"])
@@ -176,5 +229,6 @@ private final class FakeProcessTable: ProcessInspecting {
         child.waitUntilExit()
         #expect(!inspector.isAlive(pid))
         #expect(inspector.commandLine(of: pid) == nil)
+        #expect(inspector.startTime(of: pid) == nil)
     }
 }
