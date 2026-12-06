@@ -29,6 +29,12 @@ private func manager(
         ("1.3.0.dev1", "1.3.0a1", false),
         ("1.3.0a1", "1.3.0.dev1", true),
         ("1.3.0rc2", "1.3.0rc1", true),
+        ("1.2.0.post1", "1.2.0", true),
+        ("1.2.0", "1.2.0.post1", false),
+        ("1.2.0.post2", "1.2.0.post1", true),
+        ("1.2.0-post1", "1.2.0", true),
+        ("1.2.1", "1.2.0.post9", true),
+        ("1.2.0.post1", "1.2.0rc1", true),
     ])
     func versionCompare(candidate: String, current: String, expected: Bool) {
         #expect(VersionComparator.isNewer(candidate, than: current) == expected)
@@ -112,7 +118,15 @@ private func manager(
 
     @Test func latestFromBadJSONThrowsDecoding() async {
         let (m, _) = manager(http: FakeHTTP("nope")) { _ in ok("") }
-        await #expect(throws: (any Error).self) { try await m.latestVersion() }
+        do {
+            _ = try await m.latestVersion()
+            Issue.record("expected a throw")
+        } catch let error as WaxwaneError {
+            if case .decoding = error { return }
+            Issue.record("expected .decoding, got \(error)")
+        } catch {
+            Issue.record("expected WaxwaneError, got \(error)")
+        }
     }
 
     @Test func upgradeUnchanged() async throws {
@@ -190,6 +204,14 @@ private func manager(
     @Test func legacyStatusParsesStdoutOnFailure() async {
         let (m, _) = manager { _ in ok("Menu bar service is not installed.\n", code: 1) }
         #expect(await m.legacyMenuBarStatus() == .notInstalled)
+    }
+
+    /// Empty output from a failing command says nothing, so auto-switch stays blocked.
+    @Test func legacyStatusEmptyOutputIsUnknown() async {
+        let (m, _) = manager { _ in ok("", code: 1) }
+        #expect(await m.legacyMenuBarStatus() == .unknown)
+        #expect(LegacyMenuBarStatus.parse("") == .unknown)
+        #expect(LegacyMenuBarStatus.parse("\n  \n") == .unknown)
     }
 
     @Test func uninstallLegacy() async throws {

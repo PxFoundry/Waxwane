@@ -14,6 +14,10 @@ public struct ClaudeSwapCLI: UsageProvider {
 
     public func accounts(detail: FetchDetail) async throws -> [Account] {
         let result = try await runCswap(["list", "--json"])
+        // An error envelope can arrive with exit code 0; it has no accounts, so don't read it as an empty list.
+        if let message = (try? JSONDecoder().decode(CswapErrorDTO.self, from: result.stdout))?.error?.message {
+            throw WaxwaneError.commandFailed(command: "cswap list --json", message: message)
+        }
         let list: CswapListDTO
         do {
             list = try JSONDecoder().decode(CswapListDTO.self, from: result.stdout)
@@ -57,9 +61,13 @@ public struct ClaudeSwapCLI: UsageProvider {
         }
 
         var extra: ExtraUsage?
-        if let spend = usage?.spend, let used = spend.used {
+        if let spend = usage?.spend, spend.used != nil || spend.pct != nil || spend.limit != nil {
+            // Fill whichever of the amount and the percentage is missing from the other and the limit.
+            let limit = spend.limit.flatMap { $0 > 0 ? $0 : nil }
+            let used = spend.used ?? spend.pct.flatMap { pct in limit.map { $0 * pct / 100 } } ?? 0
+            let pct = spend.pct ?? limit.map { used / $0 * 100 } ?? 0
             extra = ExtraUsage(
-                usedPercent: spend.pct ?? 0, used: used, limit: spend.limit,
+                usedPercent: pct, used: used, limit: spend.limit,
                 currency: spend.currency ?? "USD", resetsAt: parseDate(spend.resetsAt))
         }
 

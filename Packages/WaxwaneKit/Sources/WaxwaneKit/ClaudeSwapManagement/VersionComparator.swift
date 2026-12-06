@@ -8,7 +8,7 @@ public enum VersionComparator {
 
     private struct Version: Comparable {
         var release: [Int]
-        /// `.dev` 0, `a` 1, `b` 2, `rc` 3, final 4.
+        /// `.dev` 0, `a` 1, `b` 2, `rc` 3, final 4, `.post` 5.
         var stage: Int
         var stageNumber: Int
 
@@ -52,6 +52,7 @@ public enum VersionComparator {
         case "a", "alpha": stage = 1
         case "b", "beta": stage = 2
         case "rc", "c", "pre", "preview": stage = 3
+        case "post", "rev", "r": stage = 5
         default: stage = 4
         }
         return Version(release: release, stage: stage, stageNumber: stage == 4 ? 0 : number)

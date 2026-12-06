@@ -94,6 +94,39 @@ import Testing
         }
     }
 
+    @Test func surfacesErrorEnvelopeOnExitZero() async throws {
+        let (cli, _) = try cli("cswap-error", exitCode: 0)
+        await #expect(throws: WaxwaneError.commandFailed(
+            command: "cswap list --json", message: "No accounts are managed yet")) {
+            try await cli.accounts(detail: .full)
+        }
+    }
+
+    @Test func spendWithoutUsedKeepsExtraUsage() {
+        let json = #"""
+        {"number":1,"email":"a@b.c","active":true,"usageStatus":"ok",
+         "usage":{"spend":{"limit":50.0,"pct":12.0,"currency":"USD"}}}
+        """#
+        let dto = try! JSONDecoder().decode(CswapAccountDTO.self, from: Data(json.utf8))
+        let extra = ClaudeSwapCLI.map(dto).extraUsage
+        #expect(extra?.usedPercent == 12)
+        #expect(extra?.limit == 50)
+        #expect(extra?.used == 6)
+    }
+
+    @Test func unparseableDateKeepsTheRestOfTheRecord() {
+        let json = #"""
+        {"number":1,"email":"a@b.c","active":true,"usageStatus":"ok","usageFetchedAt":"yesterday",
+         "usage":{"fiveHour":{"pct":40.0,"resetsAt":"soon"},"spend":{"used":1.0,"pct":2.0,"resetsAt":"later"}}}
+        """#
+        let dto = try! JSONDecoder().decode(CswapAccountDTO.self, from: Data(json.utf8))
+        let account = ClaudeSwapCLI.map(dto)
+        #expect(account.fetchedAt == nil)
+        #expect(account.windows == [UsageWindow(kind: .fiveHour, usedPercent: 40, resetsAt: nil)])
+        #expect(account.extraUsage?.used == 1)
+        #expect(account.extraUsage?.resetsAt == nil)
+    }
+
     @Test func fallsBackToStderrWithoutEnvelope() async throws {
         let runner = FakeRunner { _ in ProcessResult(exitCode: 2, stdout: Data(), stderr: Data("boom\n".utf8)) }
         let cli = ClaudeSwapCLI(runner: runner, locator: FakeLocator())
