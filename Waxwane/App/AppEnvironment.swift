@@ -87,7 +87,7 @@ import WaxwaneKit
             pidFile: autoSwitchPIDFile,
             // A `cswap auto` left running by a Waxwane that was killed or crashed would be a second engine.
             reapOrphans: { await OrphanedEngineReaper(pidFile: autoSwitchPIDFile).reap() },
-            onSwitch: { Task { await coordinator.refresh(detail: .full) } })
+            onSwitch: { Task { await coordinator.refresh(detail: .full, afterChange: true) } })
 
         let claudeSwapStatus = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(runner: runner, locator: locator, http: URLSession.shared),
@@ -211,7 +211,8 @@ import WaxwaneKit
                 self.overrides.value = value
                 await self.locator.invalidate()
                 await self.claudeSwapStatus.refresh(force: false)
-                await self.coordinator.refresh(detail: .background)
+                // A fetch already running uses the old paths.
+                await self.coordinator.refresh(detail: .background, afterChange: true)
             }
         }
     }

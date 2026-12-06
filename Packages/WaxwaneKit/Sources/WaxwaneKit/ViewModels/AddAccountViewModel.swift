@@ -96,7 +96,7 @@ public final class AddAccountViewModel {
             step = .failed(Task.isCancelled ? "Sign-in was cancelled." : userMessage(for: error))
             return
         }
-        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .full, afterChange: true)
         step = .done("Added \(added.displayName)")
     }
 
@@ -112,7 +112,7 @@ public final class AddAccountViewModel {
             step = .failed(userMessage(for: error))
             return
         }
-        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .full, afterChange: true)
         step = .done("Added")
     }
 }

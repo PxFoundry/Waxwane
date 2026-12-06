@@ -293,6 +293,22 @@ import Testing
         #expect(await claude.details == [.full])
     }
 
+    /// A refresh after a change, such as a user action, always fetches again: however recently the fetch
+    /// in flight started, it may predate the change.
+    @Test func refreshAfterAChangeAlwaysFetchesAgain() async {
+        let clock = ManualClock(Self.now)
+        let gate = FetchGate()
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "a")])], gate: gate)
+        let coordinator = UsageCoordinator(providers: [claude], cache: FakeSnapshotCache(), now: { clock.now() })
+
+        let first = Task { await coordinator.refresh(detail: .full) }
+        await gate.arrivals.wait(for: 1)
+        await coordinator.refresh(detail: .full, afterChange: true)
+        gate.open()
+        await first.value
+        #expect(await claude.details == [.full, .full])
+    }
+
     /// A request for more detail than the fetch in flight, or one that comes a while after it started,
     /// still fetches again.
     @Test func strongerOrLaterRequestStillFetchesAgain() async {

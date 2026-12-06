@@ -182,6 +182,6 @@ public final class OrbitViewModel {
             actionError = userMessage(for: error)
             return
         }
-        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .full, afterChange: true)
     }
 }

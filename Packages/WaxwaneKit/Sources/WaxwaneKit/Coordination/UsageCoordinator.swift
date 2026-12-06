@@ -95,9 +95,13 @@ public final class UsageCoordinator {
     /// it once more when it finishes, at the strongest detail asked for meanwhile, so the result doesn't
     /// predate this request; unless the busy fetch is at least as detailed and started just now (see
     /// `sameMoment`).
-    public func refresh(detail: FetchDetail) async {
+    ///
+    /// - Parameter afterChange: The accounts have just changed, as after a user action, an
+    ///   auto-switch or an added account. A busy provider is then always fetched again, since a fetch
+    ///   that started even a moment ago may predate the change.
+    public func refresh(detail: FetchDetail, afterChange: Bool = false) async {
         let requestedAt = now()
-        for (agent, fetch) in inFlight where !fetch.serves(detail, at: requestedAt) {
+        for (agent, fetch) in inFlight where afterChange || !fetch.serves(detail, at: requestedAt) {
             refetch[agent] = refetch[agent] == .full ? .full : detail
         }
         let due = providers.filter { inFlight[$0.agent] == nil }

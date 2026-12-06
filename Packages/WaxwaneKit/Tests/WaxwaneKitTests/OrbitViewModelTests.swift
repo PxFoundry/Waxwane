@@ -234,6 +234,34 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(actionEvents(h).isEmpty)
     }
 
+    /// An action refetches a provider that was already fetching, however recently that fetch started:
+    /// it may predate the action.
+    @Test func actionRefetchesAProviderAlreadyFetching() async {
+        let gate = FetchGate()
+        let workAccount = Account(id: work, agent: .claudeCode, displayName: "Work", claudeNumber: 2)
+        let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([workAccount])], gate: gate)
+        let coordinator = UsageCoordinator(
+            providers: [provider], cache: FakeSnapshotCache(Snapshot(accounts: [workAccount], takenAt: .distantPast)),
+            now: { ManualClock().now() })
+        await coordinator.loadCached()
+        let log = OrbitEventLog()
+        let model = OrbitViewModel(
+            coordinator: coordinator, actions: RecordingClaudeActions(log: log),
+            autoSwitch: AutoSwitchHost(
+                spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
+            settings: { WaxwaneSettings() }, updateSettings: { _ in },
+            claudeSwapState: { .installed(version: "1.2.0") }, updateAvailable: { nil })
+
+        // A detailed read in flight, as when the panel has just opened.
+        let inFlight = Task { await coordinator.refresh(detail: .full) }
+        await gate.arrivals.wait(for: 1)
+        await model.switchTo(work)
+        gate.open()
+        await inFlight.value
+        #expect(log.events == ["switchTo(2)"])
+        #expect(await provider.details == [.full, .full])
+    }
+
     /// The panel opening fires two triggers close together (appearing, then its window becoming key);
     /// together they ask for one detailed refresh.
     @Test func panelOpeningAsksForOneRefresh() async {
