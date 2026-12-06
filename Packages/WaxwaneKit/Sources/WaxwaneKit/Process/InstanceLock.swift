@@ -38,6 +38,27 @@ public final class InstanceLock: Sendable, Equatable {
         return .acquired(InstanceLock(descriptor: descriptor))
     }
 
+    /// What a launching Waxwane does.
+    public enum LaunchDecision: Sendable, Equatable {
+        case proceed
+        /// Another Waxwane is running: bring the one with this pid forward, if known, and exit.
+        case handOver(activating: Int32?)
+    }
+
+    /// Decides from trying the lock and the pids of the other Waxwanes running.
+    ///
+    /// A held lock means another copy is running. A lock that couldn't be used says nothing either
+    /// way, so Waxwane falls back to whether another copy is running, rather than running unguarded.
+    public static func launchDecision(
+        for result: Result<Acquisition, any Error>, otherInstances: [Int32]
+    ) -> LaunchDecision {
+        switch result {
+        case .success(.acquired): .proceed
+        case .success(.heldByAnotherInstance): .handOver(activating: otherInstances.first)
+        case .failure: otherInstances.first.map { .handOver(activating: $0) } ?? .proceed
+        }
+    }
+
     /// Closing the descriptor releases the lock.
     deinit {
         close(descriptor)

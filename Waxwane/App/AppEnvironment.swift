@@ -1,11 +1,14 @@
 import AppKit
 import Foundation
 import Observation
+import os
 import Synchronization
 import WaxwaneKit
 
 /// Builds Waxwane's object graph and runs its startup and shutdown.
 @MainActor final class AppEnvironment {
+    private static let logger = Logger(subsystem: "app.pxfoundry.waxwane", category: "instance-lock")
+
     let coordinator: UsageCoordinator
     let autoSwitch: AutoSwitchHost
     let orbit: OrbitViewModel
@@ -133,25 +136,24 @@ import WaxwaneKit
 
     // MARK: Startup
 
-    /// Takes the single-instance lock, or brings the Waxwane holding it forward and exits.
+    /// Takes the single-instance lock, or brings the running Waxwane forward and exits.
     ///
-    /// A lock file that can't be used for another reason doesn't stop Waxwane, which can't tell
-    /// whether another copy is running and would otherwise not run at all.
+    /// A lock file that can't be used is logged, and Waxwane then looks for another running copy
+    /// instead (see `InstanceLock.launchDecision`), so it neither runs unguarded nor refuses to run.
     private static func lockSingleInstance(at url: URL) -> InstanceLock? {
-        let acquisition: InstanceLock.Acquisition
-        do {
-            acquisition = try InstanceLock.acquire(at: url)
-        } catch {
-            return nil
+        let result = Result { try InstanceLock.acquire(at: url) }
+        if case .failure(let error) = result {
+            // The error names only the system call and its errno text, never the path or the user.
+            logger.error("Couldn't use the single-instance lock: \(String(describing: error), privacy: .public)")
         }
-        switch acquisition {
-        case .acquired(let lock):
-            return lock
-        case .heldByAnotherInstance:
-            let bundleID = Bundle.main.bundleIdentifier ?? "app.pxfoundry.waxwane"
-            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }?
-                .activate()
+        let bundleID = Bundle.main.bundleIdentifier ?? "app.pxfoundry.waxwane"
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+        switch InstanceLock.launchDecision(for: result, otherInstances: others.map(\.processIdentifier)) {
+        case .proceed:
+            return try? result.get().lock
+        case .handOver(let pid):
+            others.first { $0.processIdentifier == pid }?.activate()
             exit(0)
         }
     }
