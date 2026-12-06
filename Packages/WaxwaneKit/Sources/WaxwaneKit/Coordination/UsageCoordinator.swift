@@ -243,12 +243,18 @@ public final class UsageCoordinator {
     /// `accounts`, where a background read left out the details of credits still available, with the
     /// details the same account had before (from a full read, or the cache of one), less any expired.
     /// Background polls ask Codex to leave the details out (spec §7.3), and only a full read replaces them.
+    ///
+    /// An account id names a home, such as `codex:main`, which can sign in to another login, so details
+    /// are carried only when both readings name the same email.
     private static func keepingCreditDetails(
         of previous: [Account], in accounts: [Account], now: Date
     ) -> [Account] {
         accounts.map { account in
             guard let credits = account.resetCredits, credits.availableCount > 0, credits.credits.isEmpty,
-                  let earlier = previous.first(where: { $0.id == account.id })?.resetCredits?.credits
+                  let email = account.email?.lowercased(),
+                  let earlierAccount = previous.first(where: { $0.id == account.id }),
+                  earlierAccount.email?.lowercased() == email,
+                  let earlier = earlierAccount.resetCredits?.credits
             else { return account }
             var kept = account
             kept.resetCredits?.credits = earlier.filter { credit in credit.expiresAt.map { $0 > now } ?? true }

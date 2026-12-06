@@ -401,9 +401,11 @@ import Testing
 
     /// A Codex account whose reset credits carry details, as a full read returns, or only a count, as
     /// a background read does.
-    private func codexAccount(available: Int, credits: [ResetCredit]) -> Account {
+    private func codexAccount(
+        available: Int, credits: [ResetCredit], email: String? = "main@example.com"
+    ) -> Account {
         Account(
-            id: .codexMain, agent: .codex, displayName: "Main",
+            id: .codexMain, agent: .codex, displayName: "Main", email: email,
             resetCredits: ResetCredits(availableCount: available, credits: credits))
     }
 
@@ -456,6 +458,32 @@ import Testing
 
         await coordinator.refresh(detail: .full)
         await coordinator.refresh(detail: .full)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
+    }
+
+    /// `codex:main` names the home, not the login: once it signs in to another account, or either
+    /// reading has no email to tell, the earlier account's details aren't carried.
+    @Test func creditDetailsAreCarriedOnlyForTheSameLogin() async {
+        let codex = FakeUsageProvider(agent: .codex, results: [
+            .success([codexAccount(available: 1, credits: [Self.laterCredit], email: "main@example.com")]),
+            .success([codexAccount(available: 1, credits: [], email: "other@example.com")]),
+            .success([codexAccount(available: 1, credits: [Self.laterCredit], email: nil)]),
+            .success([codexAccount(available: 1, credits: [], email: nil)]),
+            .success([codexAccount(available: 1, credits: [Self.laterCredit], email: "main@example.com")]),
+            .success([codexAccount(available: 1, credits: [], email: nil)]),
+        ])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
         #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
     }
 
