@@ -15,6 +15,7 @@ public final class OrbitViewModel {
     private let updateSettings: @MainActor ((inout WaxwaneSettings) -> Void) -> Void
     private let claudeSwapState: @MainActor () -> ClaudeSwapInstallState?
     private let updateAvailable: @MainActor () -> String?
+    private let appUpdateBadge: @MainActor () -> String?
     private let now: () -> Date
     /// When `panelOpened()` last asked for a refresh.
     @ObservationIgnored private var lastPanelRefresh: Date?
@@ -30,6 +31,7 @@ public final class OrbitViewModel {
         updateSettings: @escaping @MainActor ((inout WaxwaneSettings) -> Void) -> Void,
         claudeSwapState: @escaping @MainActor () -> ClaudeSwapInstallState?,
         updateAvailable: @escaping @MainActor () -> String?,
+        appUpdateBadge: @escaping @MainActor () -> String? = { nil },
         now: @escaping () -> Date = Date.init
     ) {
         self.coordinator = coordinator
@@ -39,6 +41,7 @@ public final class OrbitViewModel {
         self.updateSettings = updateSettings
         self.claudeSwapState = claudeSwapState
         self.updateAvailable = updateAvailable
+        self.appUpdateBadge = appUpdateBadge
         self.now = now
     }
 
@@ -74,6 +77,7 @@ public final class OrbitViewModel {
             interval: settings.refreshInterval,
             display: settings.displayMode,
             updateAvailable: updateAvailable(),
+            appUpdateBadge: appUpdateBadge(),
             now: now())
     }
 

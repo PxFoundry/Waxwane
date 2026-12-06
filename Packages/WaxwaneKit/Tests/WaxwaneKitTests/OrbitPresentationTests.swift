@@ -396,7 +396,7 @@ import Testing
         FooterModel.make(
             updatedAt: age.map { now.addingTimeInterval(-$0) }, isCached: cached,
             savedAt: cached ? age.map { now.addingTimeInterval(-$0) } : nil, interval: interval,
-            display: display, updateAvailable: update, now: now)
+            display: display, updateAvailable: update, appUpdateBadge: nil, now: now)
     }
 
     @Test func ageTextUnits() {
@@ -404,6 +404,14 @@ import Testing
         #expect(AgeText.ago(5 * 60) == "5m ago")
         #expect(AgeText.ago(3 * 3600) == "3h ago")
         #expect(AgeText.ago(3 * 86400 + 100) == "3d ago")
+    }
+
+    @Test func footerShowsTheWaxwaneBadge() {
+        let shown = FooterModel.make(
+            updatedAt: now, isCached: false, savedAt: nil, interval: .sixty, display: .used,
+            updateAvailable: nil, appUpdateBadge: "Waxwane Update Available", now: now)
+        #expect(shown.appUpdateBadge == "Waxwane Update Available")
+        #expect(footer(0).appUpdateBadge == nil)
     }
 
     @Test func footerStaleness() {
@@ -445,11 +453,11 @@ import Testing
         let live = now.addingTimeInterval(-10 * 60)
         let m = FooterModel.make(
             updatedAt: live, isCached: true, savedAt: nil, interval: .sixty, display: .used,
-            updateAvailable: nil, now: now)
+            updateAvailable: nil, appUpdateBadge: nil, now: now)
         #expect(m.updatedText == "Showing saved data")
         let older = FooterModel.make(
             updatedAt: live, isCached: true, savedAt: now.addingTimeInterval(-2 * 3600), interval: .sixty,
-            display: .used, updateAvailable: nil, now: now)
+            display: .used, updateAvailable: nil, appUpdateBadge: nil, now: now)
         #expect(older.updatedText == "Saved data from 2h ago")
     }
 

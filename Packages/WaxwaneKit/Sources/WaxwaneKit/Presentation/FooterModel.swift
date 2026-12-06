@@ -4,13 +4,20 @@ import Foundation
 public struct FooterModel: Equatable, Sendable {
     public var updatedText: String
     public var displayLabel: String
+    /// The claude-swap update badge.
     public var updateBadge: String?
+    /// The Waxwane update badge.
+    public var appUpdateBadge: String?
     public var isStale: Bool
 
-    public init(updatedText: String, displayLabel: String, updateBadge: String?, isStale: Bool) {
+    public init(
+        updatedText: String, displayLabel: String, updateBadge: String?, appUpdateBadge: String? = nil,
+        isStale: Bool
+    ) {
         self.updatedText = updatedText
         self.displayLabel = displayLabel
         self.updateBadge = updateBadge
+        self.appUpdateBadge = appUpdateBadge
         self.isStale = isStale
     }
 
@@ -29,6 +36,7 @@ public struct FooterModel: Equatable, Sendable {
         interval: RefreshInterval,
         display: DisplayMode,
         updateAvailable: String?,
+        appUpdateBadge: String?,
         now: Date
     ) -> FooterModel {
         var updatedText = isCached ? "Showing saved data" : ""
@@ -48,6 +56,7 @@ public struct FooterModel: Equatable, Sendable {
             updatedText: updatedText,
             displayLabel: display == .used ? "Display: Used" : "Display: Remaining",
             updateBadge: updateAvailable == nil ? nil : "cswap Update Available",
+            appUpdateBadge: appUpdateBadge,
             isStale: isStale)
     }
 }
