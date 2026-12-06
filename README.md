@@ -52,7 +52,15 @@ You need only the tools for the agents you use. With no Codex CLI, Waxwane shows
 
 ## Installing
 
-There are no prebuilt downloads yet, so you build Waxwane from source.
+### Download
+
+1. Download `Waxwane-<version>.dmg` from the [latest release](https://github.com/PxFoundry/Waxwane/releases/latest).
+2. Open it and drag **Waxwane** into **Applications**.
+3. Open Waxwane from Applications.
+
+Releases are signed with a Developer ID and notarized by Apple, so they open without Gatekeeper warnings. After that, Waxwane keeps itself up to date. See [Updates](#updates).
+
+### Build from source
 
 ```sh
 brew install xcodegen
@@ -70,14 +78,14 @@ ditto build/Build/Products/Release/Waxwane.app /Applications/Waxwane.app
 open /Applications/Waxwane.app
 ```
 
+A build from source is signed ad hoc and isn't notarized. That's fine for an app you build yourself on your own Mac, and it still updates itself through Sparkle once installed.
+
 Waxwane has no Dock icon. Look for the moon in the menu bar.
 
 **First launch:**
 - If you used claude-swap's own menu bar app, Waxwane carries over your choices from it: auto-switch on or off, refresh interval, and which numbers show in the menu bar. It only reads that file, never changes it.
 - Waxwane registers itself to start at login. You can turn that off in Settings.
 - If claude-swap's own menu bar app is still installed, Waxwane offers to turn it off. See [Taking over from claude-swap's menu bar](#taking-over-from-claude-swaps-menu-bar).
-
-The build is signed ad hoc and isn't notarized. That's fine for an app you build yourself on your own Mac. Notarized releases aren't planned for v1.
 
 ## How it works
 
@@ -188,7 +196,7 @@ Rename or remove extra Codex accounts in Settings → Codex accounts. Removing o
 - **Header:** the title, a status line when something needs you (auto-switch stopped, claude-swap missing, the old menu bar still installed, and so on), and **⚙** for Settings and Quit.
 - **Hero card:** the active Claude account with its 5-hour ring, weekly bar, reset times, credits and extra usage, and the **•••** actions menu.
 - **Other accounts:** every other Claude account first, then your Codex accounts. Disabled accounts are dimmed and tagged **Paused**. Accounts with a problem, such as a login that needs renewing, say so on their row. The panel grows to fit up to three other accounts. With more, the list scrolls, and the count next to "Other accounts" shows how many there are.
-- **Footer:** how long ago the oldest live reading arrived ("Updated 2m ago", or "· stale" when it's too old), the Used/Remaining toggle, and a **cswap Update Available** badge when a new claude-swap release is out.
+- **Footer:** how long ago the oldest live reading arrived ("Updated 2m ago", or "· stale" when it's too old), the Used/Remaining toggle, and update badges. **Waxwane Update Available** installs a new Waxwane release; **cswap Update Available** opens Settings for a new claude-swap release.
 
 Countdowns tick live from the actual reset times. When a window's reset time passes, it shows 0% with "reset, refreshing…" until the next reading arrives.
 
@@ -204,6 +212,7 @@ Open Settings from **⚙** in the panel.
 | **General** | Display (used or remaining), Start at login, Notifications |
 | **Refresh** | Refresh every 30 seconds, 60 seconds (default) or 5 minutes |
 | **Auto-switch** | Switch accounts automatically, and the threshold |
+| **Waxwane** | Version, **Install** when an update is out, **Check for Updates**, Check for updates automatically |
 | **claude-swap** | Installed version, **Check for updates**, **Update to x.y.z**, install, **Turn off claude-swap's menu bar** |
 | **Codex accounts** | Rename or remove extra Codex accounts |
 | **Advanced** | Custom paths for `cswap`, `uv` and `codex` |
@@ -243,30 +252,23 @@ When a newer version is out, Settings shows **cswap Update Available (x.y.z)** w
 - If the version changed, it says so and restarts the auto-switch engine (if it's running) on the new version.
 - If nothing changed, it says that too, using the command's own output. uv's release cooldown sometimes delays a brand-new release by a while.
 
-This PyPI request is the only network call Waxwane makes itself.
-
 ### Waxwane
 
-Waxwane doesn't check for its own updates yet, and there are no published releases. To update, pull the latest source and rebuild:
+Waxwane updates itself with [Sparkle](https://sparkle-project.org), the standard Mac updater:
 
-```sh
-cd Waxwane
-git pull
-xcodegen generate
-xcodebuild -project Waxwane.xcodeproj -scheme Waxwane -configuration Release \
-  -destination 'platform=macOS' -derivedDataPath build build
-osascript -e 'quit app "Waxwane"'
-ditto build/Build/Products/Release/Waxwane.app /Applications/Waxwane.app
-open /Applications/Waxwane.app
-```
+- **Once a day** it reads the update list (`appcast.xml`) attached to the [latest GitHub release](https://github.com/PxFoundry/Waxwane/releases/latest). You can turn that off in Settings → Waxwane.
+- **When a newer version is out**, it doesn't interrupt you. The panel footer shows **Waxwane Update Available**, and Settings → Waxwane shows the version with an **Install** button.
+- **It always asks first.** Clicking the badge or **Install** opens Sparkle's window with the release notes. **Install Update** downloads the new version, checks that it was signed with Waxwane's release key, quits Waxwane (which stops its auto-switch engine), replaces the app and relaunches it.
+- **Check now** with Settings → Waxwane → **Check for Updates**.
 
-Your settings and Codex accounts live outside the app bundle, so they carry over.
+Your settings and Codex accounts live outside the app bundle, so they carry over. Debug builds don't check for updates; see [Building](#building).
 
 ## Privacy and safety
 
 - **Your logins stay with their owners.** Claude Code, claude-swap and Codex rotate their refresh tokens every time they refresh, so a second holder of the same token gets someone signed out. Waxwane never reads, copies, refreshes or writes those tokens. It asks claude-swap and Codex for numbers and leaves the logins to them.
 - **Your folders stay untouched.** Waxwane never writes to `~/.codex`, `~/.claude*` or `~/.claude-swap-backup`. On first launch it only reads claude-swap's menu bar settings from `~/.claude-swap-backup/menubar_settings.json`.
-- **One network call of its own:** the daily claude-swap version check on PyPI. claude-swap and Codex make their own requests to Anthropic and OpenAI, the same as when you use them in a terminal.
+- **Two network calls of its own:** the daily claude-swap version check on PyPI, and the daily Waxwane update check on GitHub (plus the download when you install an update). claude-swap and Codex make their own requests to Anthropic and OpenAI, the same as when you use them in a terminal.
+- **Updates are signed.** Sparkle installs an update only when it's signed with Waxwane's release key, whose public half is built into the app.
 - **No sandbox.** Waxwane has to run `cswap`, `uv` and `codex` and read `~/.codex`, which the App Sandbox doesn't allow. The Hardened Runtime stays on.
 - **Setup tokens** go to claude-swap on standard input, so they never appear in process listings.
 
@@ -348,7 +350,9 @@ xcodebuild -project Waxwane.xcodeproj -scheme Waxwane -configuration Release \
 # → build/Build/Products/Release/Waxwane.app
 ```
 
-Both configurations are signed ad hoc (`CODE_SIGN_IDENTITY = "-"`). To sign with your own team, set `DEVELOPMENT_TEAM` and `CODE_SIGN_IDENTITY` in `project.yml` and run `xcodegen generate` again.
+Both configurations are signed ad hoc (`CODE_SIGN_IDENTITY = "-"`). Published releases are signed with the Developer ID and notarized by `scripts/release.sh`; see [Releasing](#releasing).
+
+**Debug builds don't check for updates**, so one never offers to replace itself with the release. To try the updater in a Debug build, launch it with `-WaxwaneEnableUpdates YES`.
 
 **Only one copy runs at a time.** If you launch a build while another copy of Waxwane is running, including the one in `/Applications`, the new one brings the running copy forward and quits. Quit the running copy first when you want to try a new build.
 
@@ -373,6 +377,10 @@ What the tests cover:
 - **Process and concurrency:** the auto-switch host's restart and backoff, process-group cleanup, the Codex JSON-RPC client against a scripted peer, the single-instance lock, and atomic settings writes.
 
 Unit tests never touch the network or the real CLIs. The `swift test` command above is the one to rely on; running the tests from Xcode with ⌘U isn't guaranteed to work.
+
+### Releasing
+
+`scripts/release.sh <version>` builds the Release app, signs it with the Developer ID, notarizes and staples it, and packages a DMG. It then signs the update for Sparkle, writes `appcast.xml`, and, after asking, tags the release and publishes it on GitHub. `--dry-run` does everything except notarizing and publishing. The one-time setup (notarization login, Sparkle signing key and its backup) and a local update test are in [docs/releasing.md](docs/releasing.md).
 
 ### Logs
 
