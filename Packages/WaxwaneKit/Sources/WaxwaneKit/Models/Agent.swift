@@ -16,6 +16,9 @@ public enum Agent: String, CaseIterable, Sendable, Codable, CodingKeyRepresentab
         }
     }
 
+    /// The empty Orbit panel's button for adding an account of this agent.
+    public var addAccountTitle: String { "Add \(shortName) account" }
+
     public var glyph: String {
         switch self {
         case .claudeCode: "✳"

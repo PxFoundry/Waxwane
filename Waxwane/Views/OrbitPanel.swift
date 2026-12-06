@@ -213,8 +213,8 @@ struct OrbitPanel: View {
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
             HStack(spacing: 10) {
-                addButton("Add Claude account", agent: .claudeCode)
-                addButton("Add Codex account", agent: .codex)
+                addButton(for: .claudeCode)
+                addButton(for: .codex)
             }
         }
         .frame(maxWidth: .infinity)
@@ -222,11 +222,11 @@ struct OrbitPanel: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: HeroCard.cornerRadius))
     }
 
-    private func addButton(_ title: String, agent: Agent) -> some View {
+    private func addButton(for agent: Agent) -> some View {
         Button { openAddAccount(agent) } label: {
             HStack(spacing: 6) {
                 Text(agent.glyph)
-                Text(title)
+                Text(agent.addAccountTitle)
             }
             .font(Theme.body)
             .foregroundStyle(Theme.panelBackground)

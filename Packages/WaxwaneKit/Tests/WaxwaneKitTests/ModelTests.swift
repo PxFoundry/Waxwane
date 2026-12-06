@@ -43,4 +43,14 @@ import Testing
         #expect(Agent.claudeCode.displayName == "Claude Code")
         #expect(Agent.codex.glyph == "◈")
     }
+
+    /// The empty panel's button for each agent.
+    @Test func addAccountTitles() {
+        #expect(Agent.claudeCode.addAccountTitle == "Add Claude account")
+        #expect(Agent.codex.addAccountTitle == "Add Codex account")
+    }
+
+    @Test func missingValueIsADash() {
+        #expect(UsageFormatter.missingValue == "—")
+    }
 }
