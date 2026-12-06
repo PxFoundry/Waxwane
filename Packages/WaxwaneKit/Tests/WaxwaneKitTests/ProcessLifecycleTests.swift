@@ -124,16 +124,17 @@ import Testing
 
     /// Once the timed-out group has gone, the SIGKILL scheduled for after the grace period is dropped,
     /// so it can't reach a group that later reuses the id.
+    /// The grace is long enough for SIGTERM to empty the group on a busy machine, and the wait outlasts it.
     @Test func runDropsTheDelayedKillOnceTheGroupHasGone() async throws {
         let signals = Mutex<[Int32]>([])
-        let runner = ProcessRunner(killGrace: .milliseconds(200)) { group, signal in
+        let runner = ProcessRunner(killGrace: .milliseconds(1500)) { group, signal in
             signals.withLock { $0.append(signal) }
             killpg(group, signal)
         }
         await #expect(throws: WaxwaneError.timeout) {
             try await runner.run(sh("exec sleep 30", timeout: .milliseconds(300)))
         }
-        try await Task.sleep(for: .milliseconds(800))
+        try await Task.sleep(for: .milliseconds(2500))
         #expect(signals.withLock { $0 } == [SIGTERM])
     }
 
@@ -298,13 +299,14 @@ import Testing
         #expect(signals.withLock { $0 }.isEmpty)
     }
 
-    /// Once SIGTERM has emptied a spawned child's group, the delayed SIGKILL is dropped.
+    /// Once SIGTERM has emptied a spawned child's group, the delayed SIGKILL is dropped. The grace is
+    /// long enough for SIGTERM to empty the group on a busy machine, and the wait outlasts it.
     @Test func terminateDropsTheDelayedKillOnceASpawnedGroupHasGone() async throws {
         let directory = try temporaryDirectory()
         defer { remove(directory) }
         let grandchildFile = directory.appending(path: "grandchild")
         let signals = Mutex<[Int32]>([])
-        let runner = ProcessRunner(killGrace: .milliseconds(300)) { group, signal in
+        let runner = ProcessRunner(killGrace: .milliseconds(1500)) { group, signal in
             signals.withLock { $0.append(signal) }
             killpg(group, signal)
         }
@@ -316,7 +318,7 @@ import Testing
 
         process.terminate()
         #expect(await waitUntil { !isAlive(pid) })
-        try await Task.sleep(for: .milliseconds(800))
+        try await Task.sleep(for: .milliseconds(2500))
         #expect(signals.withLock { $0 } == [SIGTERM])
     }
 

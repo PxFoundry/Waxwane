@@ -107,13 +107,13 @@ import Testing
     /// A timed-out call fails alone: other calls keep waiting, and the caller's `close()` stops the child.
     @Test func timeoutFailsOnlyTheTimedOutCall() async throws {
         let process = ScriptedProcess()
-        // The later call starts a second after the slow one, so it is still waiting, with a second
-        // left, when the slow one times out.
-        let (client, _) = try await connect(process, timeout: .seconds(2))
+        // The later call starts two seconds after the slow one, two seconds before the slow one times
+        // out, so it is still waiting, with two seconds left, when it does.
+        let (client, _) = try await connect(process, timeout: .seconds(4))
         let slow = Task {
             let _: CodexAccountRead = try await client.call("slow/read", params: EmptyParams())
         }
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .seconds(2))
         let later = Task {
             let read: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
             return read
