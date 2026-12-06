@@ -1,8 +1,5 @@
 import AppKit
 import SwiftUI
-#if DEBUG
-import os
-#endif
 
 /// A moon whose lit side grows from the right as `fraction` goes from 0 (new) to 1 (full).
 /// With no fraction it is an outline only; `attention` tints the rim.
@@ -39,9 +36,6 @@ enum MoonDrawing {
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             draw(in: context, size: rect.size, fraction: fraction, attention: attention, dark: dark)
-            #if DEBUG
-            logDraw(dark: dark)
-            #endif
             return true
         }
         image.isTemplate = false
@@ -130,28 +124,6 @@ enum MoonDrawing {
         path.closeSubpath()
         return path
     }
-
-    #if DEBUG
-    private static let logger = Logger(subsystem: "app.pxfoundry.waxwane", category: "menubar-moon")
-
-    /// Logs the colours a menu bar draw picked beside the status bar windows' own appearance, to check
-    /// the two agree: `log show --last 5m --predicate 'category == "menubar-moon"'`.
-    private static func logDraw(dark: Bool) {
-        let drawing = NSAppearance.currentDrawing().name.rawValue
-        guard Thread.isMainThread else {
-            logger.notice("moon drew \(dark ? "dark" : "light", privacy: .public) in \(drawing, privacy: .public), off the main thread")
-            return
-        }
-        MainActor.assumeIsolated {
-            let statusBars = NSApp.windows
-                .filter { String(describing: type(of: $0)).contains("StatusBar") }
-                .map { $0.effectiveAppearance.name.rawValue }
-                .joined(separator: ", ")
-            let app = NSApp.effectiveAppearance.name.rawValue
-            logger.notice("moon drew \(dark ? "dark" : "light", privacy: .public) in \(drawing, privacy: .public); status bar windows: \(statusBars, privacy: .public); app: \(app, privacy: .public)")
-        }
-    }
-    #endif
 }
 
 #Preview {
