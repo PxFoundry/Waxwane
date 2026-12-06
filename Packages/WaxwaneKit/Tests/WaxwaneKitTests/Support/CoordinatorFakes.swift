@@ -47,6 +47,8 @@ final class Occurrences: Sendable {
             }
             continuation?.resume()
         }
+        // A cancellation after the wait was already over leaves an id nothing will look for.
+        state.withLock { _ = $0.cancelledEarly.remove(id) }
     }
 }
 
@@ -93,17 +95,24 @@ actor FakeUsageProvider: UsageProvider {
     }
 }
 
+/// With `firstSaveGate`, the first save waits at that gate before storing, while later saves store at
+/// once, like a slow first write that a later one could overtake.
 actor FakeSnapshotCache: SnapshotCaching {
     private var stored: Snapshot?
     private(set) var saved: [Snapshot] = []
+    private let firstSaveGate: FetchGate?
+    private var saveCalls = 0
 
-    init(_ stored: Snapshot? = nil) {
+    init(_ stored: Snapshot? = nil, firstSaveGate: FetchGate? = nil) {
         self.stored = stored
+        self.firstSaveGate = firstSaveGate
     }
 
     func load() -> Snapshot? { stored }
 
-    func save(_ s: Snapshot) {
+    func save(_ s: Snapshot) async {
+        saveCalls += 1
+        if saveCalls == 1, let firstSaveGate { await firstSaveGate.pass() }
         saved.append(s)
         stored = s
     }

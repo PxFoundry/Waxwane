@@ -243,7 +243,9 @@ import Testing
 
     // MARK: Concurrency and ordering
 
-    @Test func overlappingRefreshSkipsBusyProvider() async {
+    /// A refresh asked for while a provider is still fetching, say after a user action, can't use that
+    /// fetch, which may predate the action. One more fetch runs once it finishes, at the detail asked for.
+    @Test func refreshOfABusyProviderFetchesAgainOnceItsFetchFinishes() async {
         let gate = FetchGate()
         let claudeAccount = account(.claudeCode, "slow")
         let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([claudeAccount])], gate: gate)
@@ -257,16 +259,77 @@ import Testing
         for await accounts in Observations({ coordinator.snapshot.accounts }) where accounts.contains(codexAccount) {
             break
         }
+        // Both return without waiting for Claude; their requests make one more Claude fetch, in full.
+        await coordinator.refresh(detail: .full)
         await coordinator.refresh(detail: .background)
         #expect(await claude.callCount == 1)
-        #expect(await codex.callCount == 2)
+        #expect(await codex.callCount == 3)
 
         gate.open()
         await first.value
+        #expect(await claude.details == [.background, .full])
         #expect(coordinator.snapshot.accounts.contains(claudeAccount))
 
+        // Nothing is left over to fetch again.
         await coordinator.refresh(detail: .background)
-        #expect(await claude.callCount == 2)
+        #expect(await claude.details == [.background, .full, .background])
+    }
+
+    /// Two refreshes that overlap save the cache one at a time, so the older snapshot can't land last.
+    @Test func overlappingRefreshesSaveTheCacheInOrder() async {
+        let fetchGate = FetchGate()
+        let saveGate = FetchGate()
+        let claudeAccount = account(.claudeCode, "slow")
+        let codexAccount = account(.codex, "fast")
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([claudeAccount])], gate: fetchGate)
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([codexAccount])])
+        let cache = FakeSnapshotCache(firstSaveGate: saveGate)
+        let coordinator = makeCoordinator([claude, codex], cache: cache)
+
+        let first = Task { await coordinator.refresh(detail: .background) }
+        await fetchGate.arrivals.wait(for: 1)
+        for await accounts in Observations({ coordinator.snapshot.accounts }) where accounts.contains(codexAccount) {
+            break
+        }
+        // Fetches Codex alone; its save, of a snapshot without Claude, is held.
+        let second = Task { await coordinator.refresh(detail: .background) }
+        await saveGate.arrivals.wait(for: 1)
+
+        fetchGate.open()
+        for await accounts in Observations({ coordinator.snapshot.accounts }) where accounts.contains(claudeAccount) {
+            break
+        }
+        // Gives a save that doesn't wait its turn the chance to overtake the held one.
+        for _ in 0..<20 { await Task.yield() }
+        saveGate.open()
+        await first.value
+        await second.value
+
+        #expect(await cache.load() == coordinator.snapshot)
+        #expect(await cache.saved.last == coordinator.snapshot)
+    }
+
+    /// A refresh cancelled with the task that asked for it says nothing about the providers' health,
+    /// and leaves them free to fetch again.
+    @Test func refreshCancelledWithItsCallerRecordsNoError() async {
+        let gate = FetchGate()
+        let claudeAccount = account(.claudeCode, "one")
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([claudeAccount])], gate: gate)
+        let cache = FakeSnapshotCache()
+        let coordinator = makeCoordinator([claude], cache: cache)
+
+        let refresh = Task { await coordinator.refresh(detail: .full) }
+        await gate.arrivals.wait(for: 1)
+        refresh.cancel()
+        await refresh.value
+        #expect(coordinator.providerErrors.isEmpty)
+        #expect(coordinator.snapshot == .empty)
+        #expect(await cache.saved.isEmpty)
+
+        gate.open()
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts == [claudeAccount])
+        #expect(await claude.details == [.full, .background])
     }
 
     @Test func claudeAccountsFirst() async {
@@ -322,6 +385,29 @@ import Testing
         #expect(coordinator.snapshot.accounts == [claudeAccount])
         #expect(coordinator.providerErrors.isEmpty)
 
+        coordinator.stop()
+        await sleeper.cancellations.wait(for: 1)
+    }
+
+    /// A loop started after `stop()` waits for the stopped loop's refresh, so its own first refresh
+    /// doesn't find the provider busy.
+    @Test func startAfterStopWaitsForTheStoppedLoopsRefresh() async {
+        let gate = FetchGate()
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.success([account(.claudeCode, "one")])], gate: gate)
+        let sleeper = FakeSleeper()
+        let coordinator = makeCoordinator([claude], sleeper: sleeper)
+
+        coordinator.start(interval: .thirty)
+        await gate.arrivals.wait(for: 1)
+        coordinator.stop()
+        coordinator.start(interval: .sixty)
+        // Gives a loop that doesn't wait the chance to refresh, find Claude busy and sleep.
+        for _ in 0..<20 { await Task.yield() }
+        gate.open()
+
+        await sleeper.sleeps.wait(for: 1)
+        #expect(await claude.callCount == 2)
+        #expect(sleeper.durations == [.seconds(60)])
         coordinator.stop()
         await sleeper.cancellations.wait(for: 1)
     }

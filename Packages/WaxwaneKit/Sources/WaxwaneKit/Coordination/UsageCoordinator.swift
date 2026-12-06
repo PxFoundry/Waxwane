@@ -32,9 +32,16 @@ public final class UsageCoordinator {
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var inFlight: Set<Agent> = []
+    /// Agents a refresh asked for while they were fetching, with the detail asked for. That fetch may
+    /// predate what prompted the request, such as a user action, so each is fetched once more after it.
+    @ObservationIgnored private var refetch: [Agent: FetchDetail] = [:]
     /// Agents whose provider has succeeded at least once; the cache never replaces their accounts.
     @ObservationIgnored private var liveAgents: Set<Agent> = []
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// The loop `stop()` cancelled, whose refresh may still be in flight. The next loop waits for it.
+    @ObservationIgnored private var stoppedLoop: Task<Void, Never>?
+    /// The most recent cache save; each save waits for the one before it.
+    @ObservationIgnored private var lastSave: Task<Void, Never>?
 
     public init(
         providers: [any UsageProvider],
@@ -66,9 +73,16 @@ public final class UsageCoordinator {
             accounts: accounts, takenAt: liveAgents.isEmpty ? cached.takenAt : snapshot.takenAt, updatedAt: updatedAt)
     }
 
-    /// Fetches every provider that is not already fetching, applying each result as it arrives.
-    /// Returns once those fetches finish; a provider still busy from an earlier call is skipped.
+    /// Fetches every provider that is not already fetching, applying each result as it arrives, and
+    /// returns once those fetches finish.
+    ///
+    /// A provider still busy from an earlier call isn't waited for. Instead, the call fetching it fetches
+    /// it once more when it finishes, at the strongest detail asked for meanwhile, so the result doesn't
+    /// predate this request.
     public func refresh(detail: FetchDetail) async {
+        for agent in inFlight {
+            refetch[agent] = refetch[agent] == .full ? .full : detail
+        }
         let due = providers.filter { !inFlight.contains($0.agent) }
         guard !due.isEmpty else { return }
         inFlight.formUnion(due.map(\.agent))
@@ -76,29 +90,58 @@ public final class UsageCoordinator {
         var anySucceeded = false
         await withTaskGroup(of: (Agent, Result<[Account], any Error>).self) { group in
             for provider in due {
-                group.addTask {
-                    do {
-                        return (provider.agent, .success(try await provider.accounts(detail: detail)))
-                    } catch {
-                        return (provider.agent, .failure(error))
-                    }
-                }
+                // A fetch starting now answers any earlier request for its agent.
+                refetch[provider.agent] = nil
+                Self.addFetch(provider, detail: detail, to: &group)
             }
             for await (agent, result) in group {
-                inFlight.remove(agent)
                 if apply(result, for: agent) { anySucceeded = true }
+                // A cancelled refresh leaves the request for the agent's next fetch.
+                if !Task.isCancelled, let again = refetch.removeValue(forKey: agent),
+                    let provider = providers.first(where: { $0.agent == agent })
+                {
+                    Self.addFetch(provider, detail: again, to: &group)
+                } else {
+                    inFlight.remove(agent)
+                }
             }
         }
-        if anySucceeded { await cache.save(snapshot) }
+        if anySucceeded { await persist() }
+    }
+
+    private static func addFetch(
+        _ provider: any UsageProvider, detail: FetchDetail,
+        to group: inout TaskGroup<(Agent, Result<[Account], any Error>)>
+    ) {
+        group.addTask {
+            do {
+                return (provider.agent, .success(try await provider.accounts(detail: detail)))
+            } catch {
+                return (provider.agent, .failure(error))
+            }
+        }
+    }
+
+    /// Saves the snapshot once any save still in progress has finished. Each save writes the snapshot
+    /// as it is when its turn comes, so the cache never goes back to an older one.
+    private func persist() async {
+        let previous = lastSave
+        let save = Task { [cache] in
+            await previous?.value
+            await cache.save(self.snapshot)
+        }
+        lastSave = save
+        await save.value
     }
 
     /// Refreshes in the background now and then every `interval`, replacing any running loop.
     ///
-    /// A refresh the replaced loop has in flight finishes rather than being cancelled, and this
-    /// loop's first refresh waits for it, so that refresh isn't skipped as busy.
+    /// A refresh the replaced or stopped loop has in flight finishes rather than being cancelled, and
+    /// this loop's first refresh waits for it, so it doesn't find that provider busy.
     public func start(interval: RefreshInterval) {
-        let previous = loop
+        let previous = loop ?? stoppedLoop
         previous?.cancel()
+        stoppedLoop = nil
         let sleep = self.sleep
         loop = Task { [weak self] in
             await previous?.value
@@ -119,9 +162,12 @@ public final class UsageCoordinator {
         }
     }
 
+    /// Stops the loop. A refresh it has in flight finishes.
     public func stop() {
-        loop?.cancel()
-        loop = nil
+        guard let loop else { return }
+        loop.cancel()
+        stoppedLoop = loop
+        self.loop = nil
     }
 
     /// Restarts a running loop with the new interval; does nothing while stopped.
@@ -146,7 +192,7 @@ public final class UsageCoordinator {
             lastLiveUpdate = takenAt
             return true
         case .failure(let error):
-            // A fetch cut short by `stop()` says nothing about the provider's health.
+            // A fetch cancelled with the refresh that asked for it says nothing about the provider's health.
             guard !(error is CancellationError) else { return false }
             providerErrors[agent] = error as? WaxwaneError
                 ?? .commandFailed(command: agent.rawValue, message: String(describing: error))
