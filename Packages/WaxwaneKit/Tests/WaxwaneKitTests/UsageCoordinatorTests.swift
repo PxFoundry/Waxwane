@@ -461,6 +461,30 @@ import Testing
         #expect(coordinator.snapshot.accounts.first?.resetCredits == ResetCredits(availableCount: 1, credits: []))
     }
 
+    /// When the count drops, the credit used was most likely the one expiring soonest, so only as many
+    /// as are left are carried, those expiring latest. One with no expiry counts as latest.
+    @Test func carriedCreditDetailsKeepOnlyTheLatestExpiringOnesStillAvailable() async {
+        let soonerCredit = ResetCredit(id: "sooner", title: "Usage reset", expiresAt: Self.now.addingTimeInterval(86_400))
+        let lastingCredit = ResetCredit(id: "lasting", title: "Usage reset", expiresAt: nil)
+        let codex = FakeUsageProvider(agent: .codex, results: [
+            .success([codexAccount(available: 2, credits: [soonerCredit, Self.laterCredit])]),
+            .success([codexAccount(available: 1, credits: [])]),
+            .success([codexAccount(available: 2, credits: [lastingCredit, soonerCredit])]),
+            .success([codexAccount(available: 1, credits: [])]),
+        ])
+        let coordinator = makeCoordinator([codex])
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits
+            == ResetCredits(availableCount: 1, credits: [Self.laterCredit]))
+
+        await coordinator.refresh(detail: .full)
+        await coordinator.refresh(detail: .background)
+        #expect(coordinator.snapshot.accounts.first?.resetCredits
+            == ResetCredits(availableCount: 1, credits: [lastingCredit]))
+    }
+
     /// `codex:main` names the home, not the login: once it signs in to another account, or either
     /// reading has no email to tell, the earlier account's details aren't carried.
     @Test func creditDetailsAreCarriedOnlyForTheSameLogin() async {

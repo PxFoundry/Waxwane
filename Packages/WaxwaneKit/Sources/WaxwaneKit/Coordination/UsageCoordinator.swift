@@ -246,6 +246,9 @@ public final class UsageCoordinator {
     ///
     /// An account id names a home, such as `codex:main`, which can sign in to another login, so details
     /// are carried only when both readings name the same email.
+    ///
+    /// At most `availableCount` credits are carried. When the count has dropped, the credit used was
+    /// most likely the one expiring soonest, so those expiring latest are kept.
     private static func keepingCreditDetails(
         of previous: [Account], in accounts: [Account], now: Date
     ) -> [Account] {
@@ -257,9 +260,20 @@ public final class UsageCoordinator {
                   let earlier = earlierAccount.resetCredits?.credits
             else { return account }
             var kept = account
-            kept.resetCredits?.credits = earlier.filter { credit in credit.expiresAt.map { $0 > now } ?? true }
+            kept.resetCredits?.credits = Self.latestExpiring(
+                credits.availableCount, of: earlier.filter { credit in credit.expiresAt.map { $0 > now } ?? true })
             return kept
         }
+    }
+
+    /// The `count` credits that expire latest, one with no expiry counting as latest, in their order.
+    private static func latestExpiring(_ count: Int, of credits: [ResetCredit]) -> [ResetCredit] {
+        guard credits.count > count else { return credits }
+        let latestFirst = credits.indices.sorted { a, b in
+            (credits[a].expiresAt ?? .distantFuture) > (credits[b].expiresAt ?? .distantFuture)
+        }
+        let kept = Set(latestFirst.prefix(count))
+        return credits.indices.filter(kept.contains).map { credits[$0] }
     }
 
     /// `date`, if any of the accounts holds a live reading; session-log and failed readings don't.
