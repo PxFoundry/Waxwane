@@ -47,6 +47,64 @@ import Testing
         #expect(await SettingsStore(url: missing).load() == WaxwaneSettings())
     }
 
+    /// One bad value costs only that setting, not every setting in the file.
+    @Test func invalidValueFallsBackForThatKeyOnly() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("settings.json")
+        let json = #"""
+            {"displayMode":"remaining","menuBarMode":"sideways","refreshInterval":45,"autoSwitchEnabled":"yes",
+             "startAtLogin":false,"executableOverrides":{"cswap":7},"lastUpdateCheck":"soon",
+             "latestClaudeSwapVersion":"1.3.0","hasCompletedFirstLaunch":true}
+            """#
+        try Data(json.utf8).write(to: url)
+        let loaded = await SettingsStore(url: url).load()
+        var expected = WaxwaneSettings()
+        expected.displayMode = .remaining
+        expected.startAtLogin = false
+        expected.latestClaudeSwapVersion = "1.3.0"
+        expected.hasCompletedFirstLaunch = true
+        #expect(loaded == expected)
+    }
+
+    /// A temp file left by a save that crashed before replacing the settings is removed on load; other
+    /// files are left alone.
+    @Test func loadRemovesTempFilesLeftByAnInterruptedSave() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("settings.json")
+        let store = SettingsStore(url: url)
+        try await store.save(WaxwaneSettings(displayMode: .remaining))
+        let orphan = dir.appendingPathComponent(".settings.json.\(UUID().uuidString).tmp")
+        try Data("{".utf8).write(to: orphan)
+        let unrelated = [".snapshot.json.\(UUID().uuidString).tmp", "settings.json.tmp", "notes.txt"]
+            .map { dir.appendingPathComponent($0) }
+        for file in unrelated { try Data().write(to: file) }
+
+        #expect(await store.load().displayMode == .remaining)
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path))
+        #expect(names == Set(["settings.json"] + unrelated.map(\.lastPathComponent)))
+    }
+
+    /// A write that fails part-way leaves the previous file in place and no temp file behind. The
+    /// failure is injected, so the test holds even when run as root.
+    @Test func failedWriteKeepsPreviousFileAndRemovesTheTempFile() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("snapshot.json")
+        let first = Snapshot(accounts: [], takenAt: Date(timeIntervalSince1970: 100))
+        try AtomicJSONFile.write(first, to: url)
+        struct DiskFull: Error {}
+        #expect(throws: DiskFull.self) {
+            try AtomicJSONFile.write(Snapshot(accounts: [], takenAt: Date(timeIntervalSince1970: 200)), to: url) { data, temp in
+                try data.prefix(3).write(to: temp)
+                throw DiskFull()
+            }
+        }
+        #expect(AtomicJSONFile.read(Snapshot.self, from: url) == first)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["snapshot.json"])
+    }
+
     @Test func settingsRoundTripCreatingParentDirectory() async throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -84,6 +142,24 @@ import Testing
             LegacyCarryOver.apply(fileAt: url, to: &s)
             #expect(s.menuBarNumbers == expected)
         }
+    }
+
+    /// A value of the wrong type costs only that preference.
+    @Test func carryOverAppliesEachValidKeyOnItsOwn() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("m.json")
+        try Data(#"{"refresh_interval":"30","title_pct":"7d","auto_switch_enabled":true}"#.utf8).write(to: url)
+        var s = WaxwaneSettings()
+        LegacyCarryOver.apply(fileAt: url, to: &s)
+        #expect(s.menuBarNumbers == .weekly)
+        #expect(s.autoSwitchEnabled == true)
+        #expect(s.refreshInterval == .sixty)
+
+        try Data(#"{"refresh_interval":30,"title_pct":5,"auto_switch_enabled":"on"}"#.utf8).write(to: url)
+        var t = WaxwaneSettings()
+        LegacyCarryOver.apply(fileAt: url, to: &t)
+        #expect(t == WaxwaneSettings(refreshInterval: .thirty))
     }
 
     @Test func carryOverIgnoresOddInterval() throws {
@@ -130,19 +206,5 @@ import Testing
         let url = dir.appendingPathComponent("snapshot.json")
         try Data("{oops".utf8).write(to: url)
         #expect(await SnapshotCache(url: url).load() == nil)
-    }
-
-    @Test func failedSnapshotSaveKeepsPreviousFile() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("snapshot.json")
-        let cache = SnapshotCache(url: url)
-        let first = Snapshot(accounts: [], takenAt: Date(timeIntervalSince1970: 100))
-        await cache.save(first)
-        // Make the directory read-only so the temp write fails.
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
-        await cache.save(Snapshot(accounts: [], takenAt: Date(timeIntervalSince1970: 200)))
-        #expect(await cache.load() == first)
     }
 }

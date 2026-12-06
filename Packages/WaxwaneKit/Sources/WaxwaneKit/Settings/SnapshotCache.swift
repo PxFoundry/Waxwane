@@ -12,8 +12,11 @@ public actor SnapshotCache: SnapshotCaching {
         self.url = url
     }
 
+    /// Also removes temp files an interrupted save left behind; on the actor, none of its saves is
+    /// in progress.
     public func load() -> Snapshot? {
-        AtomicJSONFile.read(Snapshot.self, from: url)
+        AtomicJSONFile.removeLeftoverTempFiles(for: url)
+        return AtomicJSONFile.read(Snapshot.self, from: url)
     }
 
     /// Best-effort: a failed write leaves the previous cache file untouched.

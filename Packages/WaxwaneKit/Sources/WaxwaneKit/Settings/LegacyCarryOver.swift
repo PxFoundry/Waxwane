@@ -12,6 +12,14 @@ public enum LegacyCarryOver {
             case refreshInterval = "refresh_interval"
             case titlePct = "title_pct"
         }
+
+        /// Each key decodes on its own, so a value of the wrong type costs only that preference.
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            autoSwitchEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .autoSwitchEnabled)) ?? nil
+            refreshInterval = (try? c.decodeIfPresent(Int.self, forKey: .refreshInterval)) ?? nil
+            titlePct = (try? c.decodeIfPresent(String.self, forKey: .titlePct)) ?? nil
+        }
     }
 
     public static func apply(fileAt url: URL, to s: inout WaxwaneSettings) {

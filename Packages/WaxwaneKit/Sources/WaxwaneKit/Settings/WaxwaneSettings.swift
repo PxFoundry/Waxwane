@@ -59,20 +59,25 @@ public struct WaxwaneSettings: Codable, Equatable, Sendable {
         self.hasCompletedFirstLaunch = hasCompletedFirstLaunch
     }
 
+    /// Each key decodes on its own: a missing key, or one with a value this version can't read, falls
+    /// back to that setting's default and leaves the others as stored.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys) -> T? {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil
+        }
         let d = WaxwaneSettings()
-        menuBarMode = try c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? d.menuBarMode
-        menuBarNumbers = try c.decodeIfPresent(MenuBarNumbers.self, forKey: .menuBarNumbers) ?? d.menuBarNumbers
-        displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? d.displayMode
-        refreshInterval = try c.decodeIfPresent(RefreshInterval.self, forKey: .refreshInterval) ?? d.refreshInterval
-        autoSwitchEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchEnabled) ?? d.autoSwitchEnabled
-        notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? d.notificationsEnabled
-        startAtLogin = try c.decodeIfPresent(Bool.self, forKey: .startAtLogin) ?? d.startAtLogin
-        executableOverrides = try c.decodeIfPresent([String: String].self, forKey: .executableOverrides) ?? d.executableOverrides
-        lastUpdateCheck = try c.decodeIfPresent(Date.self, forKey: .lastUpdateCheck)
-        latestClaudeSwapVersion = try c.decodeIfPresent(String.self, forKey: .latestClaudeSwapVersion)
-        legacyHandoverDismissed = try c.decodeIfPresent(Bool.self, forKey: .legacyHandoverDismissed) ?? d.legacyHandoverDismissed
-        hasCompletedFirstLaunch = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedFirstLaunch) ?? d.hasCompletedFirstLaunch
+        menuBarMode = value(.menuBarMode) ?? d.menuBarMode
+        menuBarNumbers = value(.menuBarNumbers) ?? d.menuBarNumbers
+        displayMode = value(.displayMode) ?? d.displayMode
+        refreshInterval = value(.refreshInterval) ?? d.refreshInterval
+        autoSwitchEnabled = value(.autoSwitchEnabled) ?? d.autoSwitchEnabled
+        notificationsEnabled = value(.notificationsEnabled) ?? d.notificationsEnabled
+        startAtLogin = value(.startAtLogin) ?? d.startAtLogin
+        executableOverrides = value(.executableOverrides) ?? d.executableOverrides
+        lastUpdateCheck = value(.lastUpdateCheck)
+        latestClaudeSwapVersion = value(.latestClaudeSwapVersion)
+        legacyHandoverDismissed = value(.legacyHandoverDismissed) ?? d.legacyHandoverDismissed
+        hasCompletedFirstLaunch = value(.hasCompletedFirstLaunch) ?? d.hasCompletedFirstLaunch
     }
 }
