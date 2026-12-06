@@ -282,6 +282,61 @@ import Testing
         #expect(await waitUntil { !isAlive(pid) })
     }
 
+    /// A spawned child that has exited with nothing left in its group isn't signalled: the group id
+    /// may already belong to someone else.
+    @Test func terminateLeavesAnEmptyGroupAlone() async throws {
+        let signals = Mutex<[Int32]>([])
+        let runner = ProcessRunner(killGrace: .milliseconds(200)) { group, signal in
+            signals.withLock { $0.append(signal) }
+            killpg(group, signal)
+        }
+        let process = try runner.spawn(
+            Command(executable: URL(filePath: "/usr/bin/true"), environment: Self.environment))
+        _ = await process.waitForExit()
+        process.terminate()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(signals.withLock { $0 }.isEmpty)
+    }
+
+    /// Once SIGTERM has emptied a spawned child's group, the delayed SIGKILL is dropped.
+    @Test func terminateDropsTheDelayedKillOnceASpawnedGroupHasGone() async throws {
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let grandchildFile = directory.appending(path: "grandchild")
+        let signals = Mutex<[Int32]>([])
+        let runner = ProcessRunner(killGrace: .milliseconds(300)) { group, signal in
+            signals.withLock { $0.append(signal) }
+            killpg(group, signal)
+        }
+        let process = try runner.spawn(sh("sleep 30 & echo $! > '\(path(grandchildFile))'"))
+        _ = await process.waitForExit()
+        let grandchild = await pid(writtenTo: grandchildFile)
+        defer { cleanUp(grandchild) }
+        let pid = try #require(grandchild)
+
+        process.terminate()
+        #expect(await waitUntil { !isAlive(pid) })
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(signals.withLock { $0 } == [SIGTERM])
+    }
+
+    /// A child that somehow leads no process group of its own is still stopped on a timeout.
+    @Test func runTimeoutStopsAChildWithoutItsOwnGroup() async throws {
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let childFile = directory.appending(path: "child")
+        let runner = ProcessRunner(groupLed: { _ in nil })
+        let start = ContinuousClock.now
+        await #expect(throws: WaxwaneError.timeout) {
+            try await runner.run(sh("echo $$ > '\(path(childFile))'; exec sleep 30", timeout: .milliseconds(300)))
+        }
+        #expect(ContinuousClock.now - start < .seconds(5))
+        let child = pidIfWritten(to: childFile)
+        defer { cleanUp(child) }
+        let pid = try #require(child)
+        #expect(await waitUntil { !isAlive(pid) })
+    }
+
     /// Output nobody reads any more is closed, so a child that keeps writing finds out and exits.
     @Test func abandoningSpawnedOutputClosesThePipe() async throws {
         let process = try ProcessRunner().spawn(sh("while echo y; do sleep 0.01; done"))

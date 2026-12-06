@@ -23,10 +23,11 @@ public struct ProcessRunner: ProcessRunning, ProcessSpawning {
     init(
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         killGrace: Duration = .seconds(2),
-        signalGroup: @escaping @Sendable (pid_t, Int32) -> Void = { killpg($0, $1) }
+        signalGroup: @escaping @Sendable (pid_t, Int32) -> Void = { killpg($0, $1) },
+        groupLed: @escaping @Sendable (pid_t) -> pid_t? = ChildSignals.groupLed(by:)
     ) {
         self.sleep = sleep
-        signals = ChildSignals(killGrace: killGrace, signalGroup: signalGroup)
+        signals = ChildSignals(killGrace: killGrace, signalGroup: signalGroup, groupLed: groupLed)
     }
 
     public func run(_ command: Command) async throws -> ProcessResult {
@@ -276,6 +277,17 @@ private final class LineProcess: SpawnedProcess {
 struct ChildSignals: Sendable {
     var killGrace: Duration
     var signalGroup: @Sendable (pid_t, Int32) -> Void
+    /// The process group a just-launched child leads, if any; tests replace it to have none.
+    var groupLed: @Sendable (pid_t) -> pid_t?
+
+    /// `Process` makes the child a group leader. A child that has already exited and been reaped can't
+    /// be asked, but its group, if any members remain, still has its pid as its id. Waxwane's own group
+    /// is never taken for the child's.
+    static func groupLed(by pid: pid_t) -> pid_t? {
+        let observed = getpgid(pid)
+        guard observed == pid || (observed == -1 && errno == ESRCH), pid != getpgrp() else { return nil }
+        return pid
+    }
 }
 
 /// Owns one `Process` and its exit status.
@@ -321,19 +333,15 @@ private final class Child: @unchecked Sendable {
         } catch {
             throw WaxwaneError.commandFailed(command: name, message: error.localizedDescription)
         }
-        // `Process` makes the child a group leader. A child that has already exited and been reaped
-        // can't be asked, but its group, if any members remain, still has its pid as its id. Waxwane's
-        // own group is never taken for the child's.
-        let pid = process.processIdentifier
-        let observed = getpgid(pid)
-        if observed == pid || (observed == -1 && errno == ESRCH), pid != getpgrp() {
-            group.withLock { $0 = pid }
-        }
+        let led = signals.groupLed(process.processIdentifier)
+        group.withLock { $0 = led }
     }
 
     /// Sends SIGTERM, then SIGKILL to anything still running after a grace period.
     func stop() {
-        if !stopsProcessGroup, process.isRunning {
+        // A child that leads no group of its own, or whose grandchildren needn't go with it while it
+        // runs, is signalled directly.
+        if process.isRunning, !stopsProcessGroup || group.withLock({ $0 }) == nil {
             process.terminate()
             let pid = process.processIdentifier
             DispatchQueue.global().asyncAfter(deadline: .now() + seconds(signals.killGrace)) { [self] in
@@ -342,11 +350,12 @@ private final class Child: @unchecked Sendable {
             return
         }
         // The group outlives its leader while grandchildren remain, so it's signalled even if the
-        // child itself has exited.
+        // child itself has exited, but never once it's empty, as its id may since have been reused.
+        forgetGroupIfEmpty()
         guard let group = group.withLock({ $0 }) else { return }
         signals.signalGroup(group, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds(signals.killGrace)) { [self] in
-            // Skipped once the group is known to have gone, so its id can't have been reused by then.
+            forgetGroupIfEmpty()
             if self.group.withLock({ $0 }) == group { signals.signalGroup(group, SIGKILL) }
         }
     }
