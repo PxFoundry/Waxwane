@@ -23,6 +23,7 @@ public struct UsageFormatter: Sendable {
     public func countdown(to: Date, now: Date) -> String? {
         let seconds = to.timeIntervalSince(now)
         guard seconds > 0 else { return nil }
+        if seconds < 60 { return "<1m" }
         let totalMinutes = Int(seconds / 60)
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
@@ -46,8 +47,17 @@ public struct UsageFormatter: Sendable {
         return "\(weekday) \(time)"
     }
 
+    /// A whole-number percentage; "—" for a value that isn't a number, and out-of-range values are clamped.
     public func percent(_ v: Double) -> String {
-        "\(Int(v.rounded()))%"
+        guard v.isFinite else { return "—" }
+        return "\(Int(min(max(v, 0), 999_999).rounded()))%"
+    }
+
+    /// "Dec 12", with the year when it isn't the current one: "Jan 3, 2027".
+    public func shortDate(_ date: Date, now: Date) -> String {
+        var style = Date.FormatStyle().month(.abbreviated).day()
+        if !calendar.isDate(date, equalTo: now, toGranularity: .year) { style = style.year() }
+        return date.formatted(timeStyle(style))
     }
 
     private func timeStyle(_ base: Date.FormatStyle) -> Date.FormatStyle {

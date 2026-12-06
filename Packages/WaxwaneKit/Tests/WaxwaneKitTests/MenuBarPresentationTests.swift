@@ -61,6 +61,16 @@ import Testing
         #expect(make([claude(five: nil)]).text == "62% weekly")
     }
 
+    /// Spec §8.1 "No data at all: glyph only": an active Claude account with no windows shows no text,
+    /// and never borrows the Codex account's numbers.
+    @Test func modeAActiveClaudeWithoutWindowsShowsNoText() {
+        var bare = claude()
+        bare.windows = []
+        let p = make([bare, codex()])
+        #expect(p.text == "")
+        #expect(p.glyphFraction == nil)
+    }
+
     @Test func modeBBoth() {
         #expect(make([claude(), codex()], mode: .perAgent).text == "✳ 38% · 62%   ◈ 29% · 48%")
     }

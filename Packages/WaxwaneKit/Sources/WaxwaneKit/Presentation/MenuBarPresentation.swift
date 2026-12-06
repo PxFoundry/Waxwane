@@ -20,9 +20,19 @@ public struct MenuBarPresentation: Equatable, Sendable {
         attention: Bool,
         now: Date
     ) -> MenuBarPresentation {
+        let formatter = Self.formatter
         let activeClaude = accounts.first { $0.agent == .claudeCode && $0.isActive }
         let codexMain = accounts.first { $0.id == .codexMain }
-        let formatter = UsageFormatter(calendar: .current, locale: .current)
+
+        /// The percentages `numbers` asks for, in the display mode, for the windows with a reading.
+        func values(_ account: Account) -> [(kind: WindowKind, text: String)] {
+            var kinds: [WindowKind] = []
+            if numbers != .weekly { kinds.append(.fiveHour) }
+            if numbers != .fiveHour { kinds.append(.weekly) }
+            return kinds.compactMap { kind in
+                used(account, kind).map { (kind, formatter.percent(display.value($0))) }
+            }
+        }
 
         func used(_ account: Account, _ kind: WindowKind) -> Double? {
             account.window(kind).flatMap { EffectiveWindow.make($0, now: now).usedPercent }
@@ -31,36 +41,30 @@ public struct MenuBarPresentation: Equatable, Sendable {
         let primary = activeClaude ?? codexMain
         let glyph = primary.flatMap { used($0, .fiveHour) }.map { min(max($0 / 100, 0), 1) }
 
+        // With nothing to show, such as an active Claude account without windows, the text is empty and
+        // only the glyph remains (spec §8.1); another agent's numbers never stand in for it.
         let text: String
         switch mode {
         case .activeClaude:
-            text = primary.map { activeText($0) } ?? ""
+            text = primary.map(activeText) ?? ""
         case .perAgent:
-            text = [activeClaude, codexMain].compactMap { $0 }.compactMap { segment($0) }.joined(separator: "   ")
+            text = [activeClaude, codexMain].compactMap { $0 }.compactMap(segment).joined(separator: "   ")
         }
         return MenuBarPresentation(glyphFraction: glyph, text: text, attention: attention)
 
         func activeText(_ account: Account) -> String {
-            var parts: [String] = []
-            if numbers != .weekly, let v = used(account, .fiveHour) {
-                parts.append(formatter.percent(display.value(v)) + (display == .used ? " used" : " left"))
-            }
-            if numbers != .fiveHour, let v = used(account, .weekly) {
-                parts.append(formatter.percent(display.value(v)) + (display == .used ? " weekly" : " weekly left"))
-            }
-            return parts.joined(separator: " · ")
+            let suffixes: [WindowKind: String] =
+                display == .used ? [.fiveHour: " used", .weekly: " weekly"] : [.fiveHour: " left", .weekly: " weekly left"]
+            return values(account).map { $0.text + (suffixes[$0.kind] ?? "") }.joined(separator: " · ")
         }
 
         func segment(_ account: Account) -> String? {
-            var values: [String] = []
-            if numbers != .weekly, let v = used(account, .fiveHour) {
-                values.append(formatter.percent(display.value(v)))
-            }
-            if numbers != .fiveHour, let v = used(account, .weekly) {
-                values.append(formatter.percent(display.value(v)))
-            }
-            guard !values.isEmpty else { return nil }
-            return "\(account.agent.glyph) " + values.joined(separator: " · ")
+            let texts = values(account).map(\.text)
+            guard !texts.isEmpty else { return nil }
+            return "\(account.agent.glyph) " + texts.joined(separator: " · ")
         }
     }
+
+    /// Only the percentage formatting is used, which doesn't depend on the locale, so one is shared.
+    private static let formatter = UsageFormatter(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
 }

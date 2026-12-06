@@ -26,6 +26,27 @@ import Testing
         #expect(f.countdown(to: now.addingTimeInterval(-60), now: now) == nil)
     }
 
+    @Test func countdownUnderAMinute() {
+        #expect(formatter.countdown(to: now.addingTimeInterval(30), now: now) == "<1m")
+        #expect(formatter.countdown(to: now.addingTimeInterval(59.9), now: now) == "<1m")
+        #expect(formatter.countdown(to: now.addingTimeInterval(60), now: now) == "1m")
+    }
+
+    @Test func percentSurvivesNonFiniteAndHugeValues() {
+        let f = formatter
+        #expect(f.percent(37.6) == "38%")
+        #expect(f.percent(.nan) == "—")
+        #expect(f.percent(.infinity) == "—")
+        #expect(f.percent(-.infinity) == "—")
+        #expect(f.percent(1e30) == "999999%")
+        #expect(f.percent(-5) == "0%")
+    }
+
+    @Test func shortDate() {
+        #expect(formatter.shortDate(utc("2026-12-12T09:00:00Z"), now: now) == "Dec 12")
+        #expect(formatter.shortDate(utc("2027-01-03T09:00:00Z"), now: now) == "Jan 3, 2027")
+    }
+
     @Test func absoluteFormats() {
         let f = formatter
         #expect(f.absolute(utc("2026-12-05T15:30:00Z"), now: now) == "Today at 3:30 PM")
