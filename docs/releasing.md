@@ -60,7 +60,7 @@ SPARKLE_BIN="$(dirname "$(find ~/Library/Developer/Xcode/DerivedData/Waxwane-*/S
 
 ### 4. GitHub CLI
 
-`gh auth login`, with push access to PxFoundry/Waxwane.
+`gh auth login`, with an account that can push to PxFoundry/Waxwane. If you're signed in to more than one account, make that one active with `gh auth switch`. The script checks this before building.
 
 ## Making a release
 
@@ -85,7 +85,7 @@ SPARKLE_BIN="$(dirname "$(find ~/Library/Developer/Xcode/DerivedData/Waxwane-*/S
 
 4. On `y` it does the following:
    1. Sets `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.yml`, and commits them as "Release 0.2.0".
-   2. Tags the commit `v0.2.0` and pushes `main` and the tag.
+   2. Tags the commit `v0.2.0` and pushes `main` and the tag together. If either push is rejected, neither goes through. When `project.yml` already has the version, as it does for the first release, there's nothing to commit and the tag goes on the current commit.
    3. Creates the GitHub release with the DMG and `appcast.xml` attached.
 
 Installed copies pick it up at their next daily check, or straight away with **Settings → Waxwane → Check for Updates**.
@@ -97,7 +97,8 @@ Installed copies pick it up at their next daily check, or straight away with **S
   - A real run is on a clean `main` that matches `origin/main`.
   - The Developer ID certificate, the notarization login and `gh` are all set up.
 - **The build number** is the latest release's `CURRENT_PROJECT_VERSION` plus one, or 1 for the first release. Sparkle compares build numbers, so each release must have a higher one. `--build <n>` overrides it, for testing only.
-- **The WaxwaneKit tests** must pass.
+- **The tests** must pass: the WaxwaneKit tests, and `scripts/tests/release-tests.sh`. The second set covers the steps a dry run never reaches (notarizing, committing, tagging, pushing and publishing) using stand-ins for `xcrun`, `gh` and `generate_keys`. Run it by itself with `bash scripts/tests/release-tests.sh`.
+- **The Sparkle key:** the key in your Keychain must match `SUPublicEDKey` in the app, or installed copies would download the update and refuse to install it. Dry runs check this too.
 - **Signing:** the exported app passes `codesign --verify --deep --strict`.
 - **Notarization:** the app and the DMG are both notarized and stapled, and pass `spctl` and `stapler validate`.
 - **The appcast** is valid XML with a Sparkle signature.
@@ -135,4 +136,7 @@ Debug builds don't check for updates unless launched with `-WaxwaneEnableUpdates
 - **The Developer ID certificate has expired:** renew it at developer.apple.com. Existing releases keep working because they're timestamped; new ones need the new certificate.
 - **The notarization login stops working:** app-specific passwords are revoked when you change your Apple ID password. Make a new one and run `store-credentials` again.
 - **`sign_update` can't find the key:** the Keychain account must be `app.pxfoundry.waxwane`. Import your backup with `generate_keys -f`.
+- **"couldn't push main and v…":** nothing is public. Usually `origin/main` moved while the release was notarizing. Undo the local commit and tag with the command the script printed, pull, and run the release again.
+- **"main and v… are pushed, but the GitHub release wasn't created":** the script printed the `gh release create` command that finishes the release with the files in `build/release/<version>/`. Fix the problem (often `gh` signed in with the wrong account) and run that command. Installed copies don't see anything until the release exists, because they read the appcast from the latest release.
+- **"the Sparkle key in the Keychain doesn't match SUPublicEDKey":** this Mac has a different signing key. Import your backup with `generate_keys -f`, as in step 3 of the setup.
 - **A release went out broken:** publish a fixed release with a higher version. Deleting a release doesn't uninstall it, and Sparkle never downgrades.

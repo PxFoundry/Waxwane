@@ -23,6 +23,100 @@ readonly MIN_SYSTEM="26.0"
 die() { echo "release: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 
+# MARK: Steps
+#
+# The steps that only run for a real release, plus the Sparkle key check, are functions so that
+# scripts/tests/release-tests.sh can load this file and test them with stand-in commands.
+
+# Submits a file for notarization and waits; fails with Apple's log when it isn't accepted.
+# notarytool can exit non-zero with a result (a rejected submission) or without one (a login or
+# network error, which it prints to stderr), so its exit code alone doesn't end the script.
+notarize() {
+    local file="$1" name result="" id="" status=""
+    name="$(basename "$file")"
+    result="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" \
+        --wait --timeout 1h --output-format json)" || true
+    id="$(plutil -extract id raw - <<<"$result" 2>/dev/null)" || id=""
+    status="$(plutil -extract status raw - <<<"$result" 2>/dev/null)" || status=""
+    if [[ -z "$status" ]]; then
+        [[ -z "$result" ]] || echo "$result" >&2
+        die "couldn't notarize $name${id:+ (submission $id)}; see notarytool's message above"
+    fi
+    echo "notarization $id: $status"
+    if [[ "$status" != "Accepted" ]]; then
+        [[ -z "$id" ]] || xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" || true
+        die "Apple didn't accept $name (status: $status)"
+    fi
+    notary_ids+=("$id")
+}
+notary_ids=()
+
+# Fails unless the Sparkle key in the Keychain matches the app's SUPublicEDKey. Otherwise every
+# installed copy would offer the update, download it and then refuse to install it.
+check_sparkle_key() {
+    local generate_keys="$1" app="$2" app_key keychain_key
+    app_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist" 2>/dev/null)" \
+        || die "the app has no SUPublicEDKey"
+    keychain_key="$("$generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null)" \
+        || die "no Sparkle key in the Keychain under $SPARKLE_ACCOUNT; see docs/releasing.md"
+    [[ "$keychain_key" == "$app_key" ]] \
+        || die "the Sparkle key in the Keychain ($keychain_key) doesn't match SUPublicEDKey in the app ($app_key); installed copies would refuse this update"
+}
+
+# Fails unless gh is signed in with an account that can publish releases on the repo.
+check_gh() {
+    command -v gh >/dev/null || die "gh isn't installed"
+    gh auth status >/dev/null 2>&1 || die "gh isn't signed in; run gh auth login"
+    [[ "$(gh api "repos/$REPO" --jq .permissions.push 2>/dev/null)" == "true" ]] \
+        || die "gh's active account can't push to $REPO; switch with gh auth switch, or sign in with gh auth login"
+}
+
+# Sets the version in project.yml, commits it when that changed it, and tags the commit. The first
+# release's version is usually in project.yml already, so there's nothing to commit.
+release_committed=false
+commit_release() {
+    local version="$1" build="$2"
+    sed -i '' -E "s/^( *MARKETING_VERSION:) .*/\1 $version/; s/^( *CURRENT_PROJECT_VERSION:) .*/\1 $build/" project.yml
+    # The next release reads its build number from this file, so it has to be right.
+    if ! grep -qE "^ *MARKETING_VERSION: ${version//./\\.}\$" project.yml \
+        || ! grep -qE "^ *CURRENT_PROJECT_VERSION: $build\$" project.yml; then
+        git checkout -- project.yml
+        die "couldn't set MARKETING_VERSION and CURRENT_PROJECT_VERSION in project.yml"
+    fi
+    git add project.yml
+    if ! git diff --cached --quiet; then
+        git commit --quiet -m "Release $version"
+        release_committed=true
+    fi
+    git tag -a "v$version" -m "Waxwane $version"
+}
+
+# The gh command that publishes the release, shell-quoted, for recovery messages.
+gh_release_command() {
+    local version="$1" dmg="$2" appcast="$3" notes="$4"
+    printf 'gh release create v%s %q %q --repo %s --title %q --notes-file %q' \
+        "$version" "$dmg" "$appcast" "$REPO" "Waxwane $version" "$notes"
+}
+
+# Pushes main and the release tag together: if either is rejected, neither is pushed.
+push_release() {
+    local version="$1"
+    local undo="git tag -d v$version"
+    $release_committed && undo+=" && git reset --hard HEAD~1"
+    git push --quiet --atomic origin main "v$version" \
+        || die "couldn't push main and v$version, so nothing is public. Undo the local commit and tag with: $undo"
+}
+
+# Creates the GitHub release with the DMG and appcast attached.
+publish_github() {
+    local version="$1" dmg="$2" appcast="$3" notes="$4"
+    gh release create "v$version" "$dmg" "$appcast" --repo "$REPO" --title "Waxwane $version" --notes-file "$notes" \
+        || die "main and v$version are pushed, but the GitHub release wasn't created, so installed copies won't see it yet. Finish it with: $(gh_release_command "$@")"
+}
+
+# The tests load the functions above and stop here.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 dry_run=false
 notes_file=""
 build_override=""
@@ -80,8 +174,7 @@ done
 identity_hash="$(security find-identity -v -p codesigning | awk -v want="$IDENTITY: .*\\($TEAM_ID\\)" '$0 ~ want { print $2; exit }')"
 [[ -n "$identity_hash" ]] || die "no \"$IDENTITY\" certificate for team $TEAM_ID in the Keychain"
 if ! $dry_run; then
-    command -v gh >/dev/null || die "gh isn't installed"
-    gh auth status >/dev/null 2>&1 || die "gh isn't signed in; run gh auth login"
+    check_gh
     xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
         || die "no notarization login saved as \"$NOTARY_PROFILE\"; see docs/releasing.md"
 fi
@@ -96,13 +189,16 @@ mkdir -p "$out"
 step "Running the tests"
 swift test --package-path Packages/WaxwaneKit >"$out/tests.log" 2>&1 || { tail -20 "$out/tests.log"; die "tests failed"; }
 tail -1 "$out/tests.log"
+bash scripts/tests/release-tests.sh >"$out/release-tests.log" 2>&1 || { cat "$out/release-tests.log"; die "release script tests failed"; }
+tail -1 "$out/release-tests.log"
 
 step "Building the Release archive"
 xcodegen generate --quiet
 xcodebuild -resolvePackageDependencies -project Waxwane.xcodeproj -scheme Waxwane \
     -clonedSourcePackagesDirPath "$packages" >"$out/resolve.log" 2>&1 || { tail -20 "$out/resolve.log"; die "couldn't resolve packages"; }
 sign_update="$packages/artifacts/sparkle/Sparkle/bin/sign_update"
-[[ -x "$sign_update" ]] || die "Sparkle's sign_update wasn't found at $sign_update"
+generate_keys="$packages/artifacts/sparkle/Sparkle/bin/generate_keys"
+[[ -x "$sign_update" && -x "$generate_keys" ]] || die "Sparkle's tools weren't found in $(dirname "$sign_update")"
 
 xcodebuild archive -project Waxwane.xcodeproj -scheme Waxwane -configuration Release \
     -destination 'generic/platform=macOS' \
@@ -119,21 +215,8 @@ app="$out/export/Waxwane.app"
 codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tail -2
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" == "$build" ]] \
     || die "the exported app has the wrong build number"
+check_sparkle_key "$generate_keys" "$app"
 
-# Submits a file for notarization and waits; fails with Apple's log when it isn't accepted.
-notarize() {
-    local file="$1" result id status
-    result="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
-    id="$(plutil -extract id raw - <<<"$result")"
-    status="$(plutil -extract status raw - <<<"$result")"
-    echo "notarization $id: $status"
-    if [[ "$status" != "Accepted" ]]; then
-        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" || true
-        die "Apple didn't accept $(basename "$file")"
-    fi
-    notary_ids+=("$id")
-}
-notary_ids=()
 
 if ! $dry_run; then
     step "Notarizing the app"
@@ -227,11 +310,8 @@ read -r -p "Publish Waxwane $version to GitHub? [y/N] " answer
 [[ "$answer" == "y" ]] || { echo "Not published. The build is in $out."; exit 0; }
 
 step "Committing and tagging"
-sed -i '' -E "s/^( *MARKETING_VERSION:) .*/\1 $version/; s/^( *CURRENT_PROJECT_VERSION:) .*/\1 $build/" project.yml
-git add project.yml
-git commit --quiet -m "Release $version"
-git tag -a "v$version" -m "Waxwane $version"
-git push --quiet origin main "v$version"
+commit_release "$version" "$build"
+push_release "$version"
 
 step "Publishing the GitHub release"
-gh release create "v$version" "$dmg" "$out/appcast.xml" --repo "$REPO" --title "Waxwane $version" --notes-file "$notes"
+publish_github "$version" "$dmg" "$out/appcast.xml" "$notes"
