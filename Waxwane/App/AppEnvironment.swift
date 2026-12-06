@@ -156,8 +156,9 @@ import WaxwaneKit
         }
     }
 
-    /// Shows the cache, starts polling, then checks claude-swap's own menu bar. The auto-switch host
-    /// stops any `cswap auto` an earlier Waxwane left running before it first spawns its own.
+    /// Shows the cache, starts polling, then checks claude-swap's own menu bar. Any `cswap auto` an
+    /// earlier Waxwane left running is stopped before auto-switch is set up, even if it stays off or
+    /// blocked; the host's first spawn waits for that too.
     ///
     /// `ClaudeSwapStatusViewModel` blocks auto-switch when it's built, before any UI exists, and only the
     /// check unblocks it, so a second engine never starts. Enabling auto-switch before the check is
@@ -182,6 +183,7 @@ import WaxwaneKit
         settings.reconcileStartAtLogin()
         await coordinator.loadCached()
         coordinator.start(interval: settings.settings.refreshInterval)
+        await autoSwitch.prepareForLaunch()
         autoSwitch.setEnabled(settings.settings.autoSwitchEnabled)
         await claudeSwapStatus.refresh(force: false)
         checkForUpdatesDaily()

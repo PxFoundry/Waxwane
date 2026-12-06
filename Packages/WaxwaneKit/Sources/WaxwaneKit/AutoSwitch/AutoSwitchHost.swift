@@ -58,8 +58,8 @@ public final class AutoSwitchHost {
     ///   - sleep: Waits out the backoff between restarts.
     ///   - outputGrace: How long the child's output may stay open after it exits, as when a grandchild
     ///     holds it, before the host stops reading and treats the exit as final.
-    ///   - reapOrphans: Stops any `cswap auto` an earlier Waxwane left running. It runs once, before the
-    ///     first spawn, which waits for it.
+    ///   - reapOrphans: Stops any `cswap auto` an earlier Waxwane left running. It runs once, at
+    ///     `prepareForLaunch()` or before the first spawn, whichever comes first; the spawn waits for it.
     public init(
         spawner: any ProcessSpawning,
         locator: any ExecutableLocating,
@@ -93,6 +93,12 @@ public final class AutoSwitchHost {
         guard reason != blockReason else { return }
         blockReason = reason
         apply()
+    }
+
+    /// Stops any `cswap auto` an earlier Waxwane left running, whether or not this launch spawns one,
+    /// since an orphan keeps switching accounts on its own. Returns once that one-time reap is done.
+    public func prepareForLaunch() async {
+        await reapOrphansOnce()
     }
 
     /// Starts `cswap auto` afresh with a cleared failure count; does nothing while off or blocked.

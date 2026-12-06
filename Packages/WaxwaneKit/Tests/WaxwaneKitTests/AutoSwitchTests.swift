@@ -457,6 +457,25 @@ import Testing
         h.host.setEnabled(false)
     }
 
+    /// An orphaned `cswap auto` keeps switching whether or not this launch ever spawns, so launch reaps
+    /// it with auto-switch off or blocked too. The reap still runs only once.
+    @Test func prepareForLaunchReapsWhileOffOrBlockedAndOnlyOnce() async {
+        let reaps = Occurrences()
+        let h = makeHost(reapOrphans: { reaps.record() })
+        h.host.setBlocked("Checking claude-swap…")
+
+        await h.host.prepareForLaunch()
+        #expect(reaps.count == 1)
+        #expect(h.spawner.commands.isEmpty)
+
+        h.host.setEnabled(true)
+        h.host.setBlocked(nil)
+        await h.spawner.spawns.wait(for: 1)
+        await h.host.prepareForLaunch()
+        #expect(reaps.count == 1)
+        h.host.setEnabled(false)
+    }
+
     /// On quit the host waits briefly for the child to exit, then removes its record.
     @Test func shutDownForTerminationRemovesTheRecordOnceTheChildHasExited() async {
         let h = makeHost()
