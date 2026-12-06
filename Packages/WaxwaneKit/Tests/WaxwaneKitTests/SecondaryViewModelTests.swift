@@ -34,24 +34,71 @@ private final class SecondaryClaudeActions: ClaudeAccountActions {
     func setAutoSwitchThreshold(_ pct: Int) async throws { try record("setThreshold(\(pct))") }
 }
 
+/// With `approvalOnRegister`, registering leaves the item waiting for approval, as macOS can.
 private final class SecondaryLoginItem: LoginItemControlling {
-    private let state: Mutex<(enabled: Bool, calls: [Bool])>
+    private struct State {
+        var enabled: Bool
+        var awaitingApproval: Bool
+        var calls: [Bool] = []
+        var settingsOpened = 0
+    }
+
+    private let state: Mutex<State>
     private let fails: Bool
+    private let approvalOnRegister: Bool
     let isAvailable: Bool
 
-    init(fails: Bool = false, enabled: Bool = false, available: Bool = true) {
+    init(
+        fails: Bool = false, enabled: Bool = false, available: Bool = true, awaitingApproval: Bool = false,
+        approvalOnRegister: Bool = false
+    ) {
         self.fails = fails
         self.isAvailable = available
-        state = Mutex((enabled: enabled, calls: []))
+        self.approvalOnRegister = approvalOnRegister
+        state = Mutex(State(enabled: enabled, awaitingApproval: awaitingApproval))
     }
 
     var calls: [Bool] { state.withLock { $0.calls } }
+    var settingsOpened: Int { state.withLock { $0.settingsOpened } }
     var isEnabled: Bool { state.withLock { $0.enabled } }
+    var requiresApproval: Bool { state.withLock { $0.awaitingApproval } }
 
     func setEnabled(_ on: Bool) throws {
         state.withLock { $0.calls.append(on) }
         if fails { throw WaxwaneError.commandFailed(command: "login item", message: "denied") }
-        state.withLock { $0.enabled = on }
+        let approvalOnRegister = approvalOnRegister
+        state.withLock {
+            $0.awaitingApproval = on && approvalOnRegister
+            $0.enabled = on && !approvalOnRegister
+        }
+    }
+
+    func openSystemSettings() {
+        state.withLock { $0.settingsOpened += 1 }
+    }
+}
+
+/// Fails the next `failuresLeft` writes of a store's saves, as with a full disk.
+private final class FailingWrites: Sendable {
+    private let state: Mutex<Int>
+
+    init(failuresLeft: Int) { state = Mutex(failuresLeft) }
+
+    var failuresLeft: Int {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+
+    func store(at url: URL) -> SettingsStore {
+        SettingsStore(url: url) { [self] data, temp in
+            let fails = state.withLock { left -> Bool in
+                guard left > 0 else { return false }
+                left -= 1
+                return true
+            }
+            if fails { throw WaxwaneError.commandFailed(command: "write", message: "disk full") }
+            try data.write(to: temp)
+        }
     }
 }
 
@@ -67,10 +114,17 @@ private let secondaryLegacyOn = "Menu bar service: running (pid 880)\n  auto-swi
 private let secondaryLegacyOff = "Menu bar service is not installed."
 
 /// Runs `cswap` for the status view model. The first `menubar --service-status` is held until the test
-/// releases it and then reports the menu bar installed; later ones report it not installed.
+/// releases it and then reports `first`; later ones report `later`.
 private final class GatedLegacyRunner: ProcessRunning {
     let legacyReads = Occurrences()
     private let gate = Occurrences()
+    private let first: String
+    private let later: String
+
+    init(first: String = secondaryLegacyOn, later: String = secondaryLegacyOff) {
+        self.first = first
+        self.later = later
+    }
 
     func releaseFirstLegacyRead() { gate.record() }
 
@@ -80,9 +134,9 @@ private final class GatedLegacyRunner: ProcessRunning {
         case ["--version"]: return ok("cswap 1.2.0\n")
         case ["menubar", "--service-status"]:
             legacyReads.record()
-            guard legacyReads.count == 1 else { return ok(secondaryLegacyOff) }
+            guard legacyReads.count == 1 else { return ok(later) }
             await gate.wait(for: 1)
-            return ok(secondaryLegacyOn)
+            return ok(first)
         default: return ok("")
         }
     }
@@ -124,7 +178,8 @@ private final class GatedHTTP: HTTPFetching {
 
     private func makeSettings(
         actions: Bool = true, loginFails: Bool = false, loginEnabled: Bool = false, loginAvailable: Bool = true,
-        threshold: Int = 90, initial: WaxwaneSettings = WaxwaneSettings()
+        loginAwaitingApproval: Bool = false, approvalOnRegister: Bool = false,
+        threshold: Int = 90, initial: WaxwaneSettings = WaxwaneSettings(), store: SettingsStore? = nil
     ) -> SettingsHarness {
         let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([])])
         let sleeper = FakeSleeper()
@@ -134,9 +189,11 @@ private final class GatedHTTP: HTTPFetching {
         let autoSwitch = AutoSwitchHost(
             spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
-        let store = SettingsStore(url: tempURL("settings.json"))
+        let store = store ?? SettingsStore(url: tempURL("settings.json"))
         let claude = SecondaryClaudeActions(threshold: threshold)
-        let loginItem = SecondaryLoginItem(fails: loginFails, enabled: loginEnabled, available: loginAvailable)
+        let loginItem = SecondaryLoginItem(
+            fails: loginFails, enabled: loginEnabled, available: loginAvailable,
+            awaitingApproval: loginAwaitingApproval, approvalOnRegister: approvalOnRegister)
         let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent())
         let model = SettingsViewModel(
             store: store, initial: initial, actions: actions ? claude : nil, autoSwitch: autoSwitch,
@@ -250,8 +307,12 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.loginItem.calls.isEmpty)
 
         let on = makeSettings(loginEnabled: true, initial: WaxwaneSettings(startAtLogin: false))
+        // Saved off, so the check below can't pass on the default.
+        try? await on.store.save(WaxwaneSettings(startAtLogin: false))
         await on.model.reload()
         #expect(on.model.settings.startAtLogin)
+        await on.model.waitForPendingSaves()
+        #expect(await on.store.load().startAtLogin)
         #expect(on.loginItem.calls.isEmpty)
     }
 
@@ -261,6 +322,57 @@ private final class GatedHTTP: HTTPFetching {
         await h.model.reload()
         #expect(h.model.settings.startAtLogin)
         #expect(h.loginItem.calls.isEmpty)
+    }
+
+    /// A login item waiting for approval stays on, says so, and isn't registered again.
+    @Test func loginItemAwaitingApprovalIsShownAndKeptOn() async {
+        let h = makeSettings(loginAwaitingApproval: true, initial: WaxwaneSettings(startAtLogin: true))
+        await h.model.reload()
+        #expect(h.model.settings.startAtLogin)
+        #expect(h.model.loginItemNeedsApproval)
+        #expect(h.loginItem.calls.isEmpty)
+
+        h.model.openLoginItemsSettings()
+        #expect(h.loginItem.settingsOpened == 1)
+        #expect(h.loginItem.calls.isEmpty)
+    }
+
+    /// Turning Start at login on when macOS wants approval says so; turning it off clears that.
+    @Test func turningStartAtLoginOnThatNeedsApprovalSaysSo() async {
+        let h = makeSettings(approvalOnRegister: true, initial: WaxwaneSettings(startAtLogin: false))
+        h.model.setStartAtLogin(true)
+        #expect(h.model.settings.startAtLogin)
+        #expect(h.model.loginItemNeedsApproval)
+        #expect(h.model.errorMessage == nil)
+
+        h.model.setStartAtLogin(false)
+        #expect(!h.model.loginItemNeedsApproval)
+        #expect(h.loginItem.calls == [true, false])
+        await h.model.waitForPendingSaves()
+    }
+
+    // MARK: Save failures
+
+    /// A failed save of an earlier edit isn't reported once a later edit has saved everything.
+    @Test func failedSaveOfAnEarlierEditIsNotReported() async {
+        let writes = FailingWrites(failuresLeft: 1)
+        let h = makeSettings(store: writes.store(at: tempURL("settings.json")))
+        h.model.update { $0.displayMode = .remaining }
+        h.model.update { $0.menuBarMode = .perAgent }
+        await h.model.waitForPendingSaves()
+        #expect(h.model.errorMessage == nil)
+        let saved = await h.store.load()
+        #expect(saved.displayMode == .remaining)
+        #expect(saved.menuBarMode == .perAgent)
+    }
+
+    /// The newest edit's failed save is reported.
+    @Test func failedSaveOfTheNewestEditIsReported() async {
+        let writes = FailingWrites(failuresLeft: 1)
+        let h = makeSettings(store: writes.store(at: tempURL("settings.json")))
+        h.model.update { $0.displayMode = .remaining }
+        await h.model.waitForPendingSaves()
+        #expect(h.model.errorMessage == "disk full")
     }
 
     @Test func settingsSaveKeepsUpdateCheckFields() async {
@@ -579,7 +691,7 @@ private final class GatedHTTP: HTTPFetching {
     private func makeStatus(
         installed: String = "1.2.0", latest: String = "1.3.0", legacy: String = secondaryLegacyOff,
         locator: FakeLocator = FakeLocator(), uvInstallExit: Int32 = 0, httpBody: String? = nil,
-        settings: WaxwaneSettings = WaxwaneSettings(), settingsURL: URL? = nil
+        settings: WaxwaneSettings = WaxwaneSettings(), settingsStore: SettingsStore? = nil
     ) async -> (StatusHarness, Script) {
         let script = Script(legacy: legacy, version: installed)
         let runner = FakeRunner(failure: { command in
@@ -605,7 +717,7 @@ private final class GatedHTTP: HTTPFetching {
         }
         let http = FakeHTTP(httpBody ?? #"{"info":{"version":"\#(latest)"}}"#)
         let manager = ClaudeSwapManager(runner: runner, locator: locator, http: http)
-        let store = SettingsStore(url: settingsURL ?? tempURL("settings.json"))
+        let store = settingsStore ?? SettingsStore(url: tempURL("settings.json"))
         try? await store.save(settings)
         let spawner = FakeAutoSpawner()
         let autoSwitch = AutoSwitchHost(
@@ -744,20 +856,60 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.model.legacy == .notInstalled)
     }
 
-    /// A version check that can't be saved still shows the version found, and says it wasn't saved.
-    @Test func unsavableUpdateCheckIsReported() async throws {
-        let blocker = tempURL("not-a-directory")
-        try FileManager.default.createDirectory(
-            at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: blocker)
+    /// A version check that can't be saved still shows the version found, and warns until a check
+    /// is saved. The warning has its own field, so it never replaces other output.
+    @Test func unsavableUpdateCheckWarnsUntilACheckIsSaved() async throws {
+        let writes = FailingWrites(failuresLeft: .max)
         let (h, _) = await makeStatus(
-            installed: "1.2.0", latest: "1.3.0", settingsURL: blocker.appending(path: "settings.json"))
+            installed: "1.2.0", latest: "1.3.0", settingsStore: writes.store(at: tempURL("settings.json")))
         await h.model.refresh(force: false)
         #expect(h.model.latestVersion == "1.3.0")
-        #expect(h.model.lastOutput?.hasPrefix("Couldn't save the update check: ") == true)
+        #expect(h.model.updateCheckWarning?.hasPrefix("Couldn't save the update check: ") == true)
+        #expect(h.model.lastOutput == nil)
 
         await h.model.checkForUpdates()
-        #expect(h.model.lastOutput?.hasPrefix("Update available (1.3.0). Couldn't save the update check: ") == true)
+        #expect(h.model.lastOutput == "Update available (1.3.0).")
+        #expect(h.model.updateCheckWarning != nil)
+
+        writes.failuresLeft = 0
+        await h.model.checkForUpdates()
+        #expect(h.model.updateCheckWarning == nil)
+        #expect(await h.store.load().latestClaudeSwapVersion == "1.3.0")
+    }
+
+    /// An install's transcript stays in `lastOutput` when the refresh after it can't save its check.
+    @Test func unsavableCheckAfterInstallKeepsTheTranscript() async {
+        let writes = FailingWrites(failuresLeft: .max)
+        let (h, _) = await makeStatus(settingsStore: writes.store(at: tempURL("settings.json")))
+        await h.model.install()
+        #expect(h.model.lastOutput == "installed\nboom")
+        #expect(h.model.updateCheckWarning != nil)
+    }
+
+    /// A check that only reads the saved version, finishing while a forced check is still asking PyPI,
+    /// doesn't replace what the forced check finds.
+    @Test func savedVersionReadDoesNotOverrideAForcedCheck() async {
+        let http = GatedHTTP(#"{"info":{"version":"1.3.0"}}"#)
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now(), latestClaudeSwapVersion: "1.2.0"))
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(
+                runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data()) },
+                locator: FakeLocator(), http: http),
+            settingsStore: store,
+            autoSwitch: AutoSwitchHost(
+                spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(), onSwitch: {}),
+            now: { ManualClock().now() })
+
+        let check = Task { await model.checkForUpdates() }
+        await http.arrivals.wait(for: 1)
+        // Not due, so this reads the saved 1.2.0.
+        await model.checkForUpdatesIfDue()
+        http.release()
+        await check.value
+
+        #expect(model.latestVersion == "1.3.0")
+        #expect(model.lastOutput == "Update available (1.3.0).")
     }
 
     /// When two refreshes overlap, the one started last decides, whichever finishes last.
@@ -785,6 +937,32 @@ private final class GatedHTTP: HTTPFetching {
         #expect(model.legacy == .notInstalled)
         #expect(!isBlocked(autoSwitch.state))
         autoSwitch.setEnabled(false)
+    }
+
+    /// The mirror case: a stale "not installed" can't unblock auto-switch after a newer "installed".
+    @Test func staleNotInstalledDoesNotUnblockAfterANewerInstalled() async {
+        let runner = GatedLegacyRunner(first: secondaryLegacyOff, later: secondaryLegacyOn)
+        let store = SettingsStore(url: tempURL("settings.json"))
+        try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
+        let spawner = FakeAutoSpawner()
+        let autoSwitch = AutoSwitchHost(
+            spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
+            sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
+        let model = ClaudeSwapStatusViewModel(
+            manager: ClaudeSwapManager(runner: runner, locator: FakeLocator(), http: FakeHTTP("{}")),
+            settingsStore: store, autoSwitch: autoSwitch, now: { ManualClock().now() })
+        autoSwitch.setEnabled(true)
+
+        let first = Task { await model.refresh(force: false) }
+        await runner.legacyReads.wait(for: 1)
+        await model.refresh(force: false)
+        #expect(model.legacy == .installed(running: true, autoSwitchOn: true))
+        runner.releaseFirstLegacyRead()
+        await first.value
+
+        #expect(model.legacy == .installed(running: true, autoSwitchOn: true))
+        #expect(autoSwitch.state == .blocked(reason: AutoSwitchBlockReason.legacyRunning))
+        #expect(spawner.commands.isEmpty)
     }
 
     @Test func upgradeUnchangedExplains() async {

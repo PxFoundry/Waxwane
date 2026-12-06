@@ -11,6 +11,15 @@ struct LoginItem: LoginItemControlling {
         return SMAppService.mainApp.status == .enabled
     }
 
+    var requiresApproval: Bool {
+        guard Self.isActive else { return false }
+        return SMAppService.mainApp.status == .requiresApproval
+    }
+
+    func openSystemSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
     func setEnabled(_ on: Bool) throws {
         guard Self.isActive else { return }
         if on {

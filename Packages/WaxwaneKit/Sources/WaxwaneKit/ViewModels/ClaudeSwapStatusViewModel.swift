@@ -21,6 +21,8 @@ public final class ClaudeSwapStatusViewModel {
     public private(set) var lastOutput: String?
     /// Why the last "Turn off claude-swap's menu bar" failed, for the handover prompt; nil once it succeeds.
     public private(set) var turnOffError: String?
+    /// Says the last update check couldn't be saved; cleared once a check is saved.
+    public private(set) var updateCheckWarning: String?
 
     /// The newest version on PyPI, when claude-swap is installed and older than it.
     public var updateAvailable: String? {
@@ -40,8 +42,12 @@ public final class ClaudeSwapStatusViewModel {
     /// The number of reads started of each kind. A read's result is applied only if no read of its
     /// kind started after it, so overlapping reads can't leave an older result showing.
     @ObservationIgnored private var installReads = 0
-    @ObservationIgnored private var versionReads = 0
     @ObservationIgnored private var legacyReads = 0
+    /// PyPI fetches started, and fetched versions shown. A fetched version shows only if no fetch
+    /// started after it. A saved version shows only if no fetch started or showed meanwhile, so it
+    /// never replaces a version just fetched.
+    @ObservationIgnored private var versionFetches = 0
+    @ObservationIgnored private var fetchedVersionsShown = 0
 
     public init(
         manager: ClaudeSwapManager,
@@ -64,13 +70,13 @@ public final class ClaudeSwapStatusViewModel {
     /// When refreshes overlap, each result shown comes from the refresh that started last.
     public func refresh(force: Bool) async {
         await detect()
-        reportUnsavedCheck(await checkLatestVersion(force: force))
+        await checkLatestVersion(force: force)
         await readLegacyStatus()
     }
 
     /// The daily check (spec §7.4): asks PyPI for the latest version only when a check is due.
     public func checkForUpdatesIfDue() async {
-        reportUnsavedCheck(await checkLatestVersion(force: false))
+        await checkLatestVersion(force: false)
     }
 
     /// "Check for updates" in settings: detects the installed version and asks PyPI now, then says
@@ -79,21 +85,15 @@ public final class ClaudeSwapStatusViewModel {
         busy = true
         defer { busy = false }
         await detect()
-        let check = await checkLatestVersion(force: true)
-        var output: String?
-        if let error = check.fetchError {
-            output = "Couldn't check for updates: \(userMessage(for: error))"
+        if let error = await checkLatestVersion(force: true) {
+            lastOutput = "Couldn't check for updates: \(userMessage(for: error))"
         } else if let update = updateAvailable {
-            output = "Update available (\(update))."
+            lastOutput = "Update available (\(update))."
         } else if case .installed(let version)? = installState {
-            output = "claude-swap \(version) is up to date."
+            lastOutput = "claude-swap \(version) is up to date."
         } else {
-            output = latestVersion.map { "The latest claude-swap is \($0)." }
+            lastOutput = latestVersion.map { "The latest claude-swap is \($0)." }
         }
-        if let saveError = check.saveError {
-            output = [output, Self.unsavedCheckText(saveError)].compactMap { $0 }.joined(separator: " ")
-        }
-        lastOutput = output
     }
 
     /// "Check again" after installing by hand: forgets earlier lookups, so a claude-swap or uv
@@ -178,54 +178,51 @@ public final class ClaudeSwapStatusViewModel {
         }
     }
 
-    private struct VersionCheck {
-        /// Why PyPI couldn't be asked.
-        var fetchError: (any Error)?
-        /// Why the version found, and the time of the check, couldn't be saved.
-        var saveError: (any Error)?
-    }
-
     /// Asks PyPI for the latest version when `force` is set or a check is due, and records it with the
-    /// check time. A failed check keeps the last known version and leaves the check due. A check that
-    /// can't be saved still shows the version found, and stays due.
-    private func checkLatestVersion(force: Bool) async -> VersionCheck {
-        versionReads += 1
-        let read = versionReads
-        var check = VersionCheck()
+    /// check time; otherwise shows the saved version. A failed fetch keeps the saved version, leaves the
+    /// check due and returns the error. A fetched version that can't be saved still shows, the check
+    /// stays due, and `updateCheckWarning` says so until a check is saved.
+    @discardableResult
+    private func checkLatestVersion(force: Bool) async -> (any Error)? {
+        let fetchesBefore = versionFetches
+        let shownBefore = fetchedVersionsShown
         let persisted = await settingsStore.load()
-        var latest = persisted.latestClaudeSwapVersion
-        if force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) {
-            do {
-                let found = try await manager.latestVersion()
-                latest = found
-                let checkedAt = now()
-                do {
-                    // Only these two fields are written, so a setting changed during the fetch survives.
-                    try await settingsStore.update {
-                        $0.latestClaudeSwapVersion = found
-                        $0.lastUpdateCheck = checkedAt
-                    }
-                } catch {
-                    check.saveError = error
-                }
-            } catch {
-                check.fetchError = error
+        guard force || UpdateCheckPolicy.isDue(lastCheck: persisted.lastUpdateCheck, now: now()) else {
+            showSavedVersion(persisted.latestClaudeSwapVersion, fetchesBefore: fetchesBefore, shownBefore: shownBefore)
+            return nil
+        }
+        versionFetches += 1
+        let fetch = versionFetches
+        let found: String
+        do {
+            found = try await manager.latestVersion()
+        } catch {
+            showSavedVersion(persisted.latestClaudeSwapVersion, fetchesBefore: fetch, shownBefore: shownBefore)
+            return error
+        }
+        if fetch == versionFetches {
+            latestVersion = found
+            fetchedVersionsShown += 1
+        }
+        let checkedAt = now()
+        do {
+            // Only these two fields are written, so a setting changed during the fetch survives.
+            try await settingsStore.update {
+                $0.latestClaudeSwapVersion = found
+                $0.lastUpdateCheck = checkedAt
             }
+            updateCheckWarning = nil
+        } catch {
+            updateCheckWarning = "Couldn't save the update check: \(userMessage(for: error))"
         }
-        if read == versionReads {
-            latestVersion = latest
-        }
-        return check
+        return nil
     }
 
-    private func reportUnsavedCheck(_ check: VersionCheck) {
-        if let saveError = check.saveError {
-            lastOutput = Self.unsavedCheckText(saveError)
-        }
-    }
-
-    private static func unsavedCheckText(_ error: any Error) -> String {
-        "Couldn't save the update check: \(userMessage(for: error))"
+    /// Shows `saved` unless a fetch started after `fetchesBefore` or a fetched version has shown since
+    /// `shownBefore`.
+    private func showSavedVersion(_ saved: String?, fetchesBefore: Int, shownBefore: Int) {
+        guard versionFetches == fetchesBefore, fetchedVersionsShown == shownBefore else { return }
+        latestVersion = saved
     }
 
     /// Uninstalls claude-swap's menu bar service, which frees auto-switch for Waxwane.

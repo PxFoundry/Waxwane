@@ -14,6 +14,11 @@ struct ClaudeSwapSetupView: View {
             if model.busy {
                 ProgressView().controlSize(.small)
             }
+            if let warning = model.updateCheckWarning {
+                Text(warning)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.attention)
+            }
             if case .installed(running: _, autoSwitchOn: _)? = model.legacy {
                 legacyNotice
             }

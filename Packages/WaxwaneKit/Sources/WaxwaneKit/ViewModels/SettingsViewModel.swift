@@ -7,6 +7,10 @@ public protocol LoginItemControlling: Sendable {
     var isEnabled: Bool { get }
     /// False when this build leaves the login item alone, so `isEnabled` says nothing about it.
     var isAvailable: Bool { get }
+    /// Registered, but waiting for the user to allow it in System Settings.
+    var requiresApproval: Bool { get }
+    /// Opens Login Items in System Settings, where the user can allow it.
+    func openSystemSettings()
 }
 
 /// What the Settings window shows and changes.
@@ -25,6 +29,8 @@ public final class SettingsViewModel {
     public private(set) var codexHomes: [CodexHome] = []
     /// A readable message for the last failed change, cleared when the next change starts.
     public var errorMessage: String?
+    /// Start at login is registered but waits for the user to allow it in System Settings.
+    public private(set) var loginItemNeedsApproval = false
 
     private let store: SettingsStore
     private let actions: (any ClaudeAccountActions)?
@@ -34,6 +40,9 @@ public final class SettingsViewModel {
     private let loginItem: any LoginItemControlling
     /// The most recent save; each save waits for the one before it.
     @ObservationIgnored private var lastSave: Task<Void, Never>?
+    /// Counts changes. A save reports its failure only if no change came after its own: a later
+    /// change's save writes everything again.
+    @ObservationIgnored private var changes = 0
 
     public init(
         store: SettingsStore,
@@ -68,6 +77,7 @@ public final class SettingsViewModel {
     /// was. Returns the save that follows, which only tests need to wait for.
     @discardableResult
     public func update(_ change: (inout WaxwaneSettings) -> Void) -> Task<Void, Never> {
+        changes += 1
         errorMessage = nil
         let old = settings
         change(&settings)
@@ -84,6 +94,7 @@ public final class SettingsViewModel {
                 settings.startAtLogin = old.startAtLogin
                 errorMessage = userMessage(for: error)
             }
+            loginItemNeedsApproval = loginItem.isAvailable && loginItem.requiresApproval
         }
         return save()
     }
@@ -104,14 +115,22 @@ public final class SettingsViewModel {
     }
 
     /// Sets Start at login to whether the login item is registered, which can change outside Waxwane,
-    /// as in System Settings. Saved without touching the login item. A build that leaves the login item
-    /// alone (see `LoginItemControlling.isAvailable`) keeps the stored preference.
+    /// as in System Settings. One waiting for approval counts as on, and sets `loginItemNeedsApproval`.
+    /// Saved without touching the login item, so it's never registered again from here. A build that
+    /// leaves the login item alone (see `LoginItemControlling.isAvailable`) keeps the stored preference.
     public func reconcileStartAtLogin() {
         guard loginItem.isAvailable else { return }
-        let registered = loginItem.isEnabled
+        loginItemNeedsApproval = loginItem.requiresApproval
+        let registered = loginItem.isEnabled || loginItemNeedsApproval
         guard registered != settings.startAtLogin else { return }
+        changes += 1
         settings.startAtLogin = registered
         save()
+    }
+
+    /// Opens Login Items in System Settings, for allowing Waxwane to start at login.
+    public func openLoginItemsSettings() {
+        loginItem.openSystemSettings()
     }
 
     /// Returns once every save started so far has finished.
@@ -123,17 +142,18 @@ public final class SettingsViewModel {
     @discardableResult
     private func save() -> Task<Void, Never> {
         let previous = lastSave
+        let change = changes
         let save = Task {
             await previous?.value
-            await self.write()
+            await self.write(for: change)
         }
         lastSave = save
         return save
     }
 
     /// `ClaudeSwapStatusViewModel` owns the update-check fields, so the store keeps its own values for
-    /// them and this copy adopts what was saved.
-    private func write() async {
+    /// them and this copy adopts what was saved. A failure is reported only for the latest `change`.
+    private func write(for change: Int) async {
         let mine = settings
         do {
             let saved = try await store.update { stored in
@@ -146,6 +166,8 @@ public final class SettingsViewModel {
             settings.lastUpdateCheck = saved.lastUpdateCheck
             settings.latestClaudeSwapVersion = saved.latestClaudeSwapVersion
         } catch {
+            // An earlier change's failure goes unreported: a later change's save writes everything again.
+            guard change == changes else { return }
             errorMessage = userMessage(for: error)
         }
     }

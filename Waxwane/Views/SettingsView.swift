@@ -108,6 +108,14 @@ struct SettingsView: View {
     private var generalSection: some View {
         Section("General") {
             Toggle("Start at login", isOn: binding(\.startAtLogin))
+            if model.loginItemNeedsApproval {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Approve Waxwane in System Settings → General → Login Items.")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.attention)
+                    Button("Open Login Items") { model.openLoginItemsSettings() }
+                }
+            }
             Toggle("Notifications", isOn: binding(\.notificationsEnabled))
         }
     }
