@@ -8,10 +8,12 @@ private final class SecondaryClaudeActions: ClaudeAccountActions {
     private let recorded = Mutex<[String]>([])
     private let failure: WaxwaneError?
     private let threshold: Int
+    private let thresholdFailure: WaxwaneError?
 
-    init(failure: WaxwaneError? = nil, threshold: Int = 90) {
+    init(failure: WaxwaneError? = nil, threshold: Int = 90, thresholdFailure: WaxwaneError? = nil) {
         self.failure = failure
         self.threshold = threshold
+        self.thresholdFailure = thresholdFailure
     }
 
     var events: [String] { recorded.withLock { $0 } }
@@ -30,7 +32,10 @@ private final class SecondaryClaudeActions: ClaudeAccountActions {
     func remove(number: Int) async throws {}
     func setAlias(number: Int, alias: String?) async throws {}
     func setDisabled(number: Int, _ disabled: Bool) async throws {}
-    func autoSwitchThreshold() async throws -> Int { threshold }
+    func autoSwitchThreshold() async throws -> Int {
+        if let thresholdFailure { throw thresholdFailure }
+        return threshold
+    }
     func setAutoSwitchThreshold(_ pct: Int) async throws { try record("setThreshold(\(pct))") }
 }
 
@@ -216,7 +221,8 @@ private final class GatedHTTP: HTTPFetching {
     private func makeSettings(
         actions: Bool = true, loginFails: Bool = false, loginEnabled: Bool? = nil, loginAvailable: Bool = true,
         loginAwaitingApproval: Bool = false, approvalOnRegister: Bool = false,
-        threshold: Int = 90, initial: WaxwaneSettings = WaxwaneSettings(), store: SettingsStore? = nil
+        threshold: Int = 90, thresholdFailure: WaxwaneError? = nil, initial: WaxwaneSettings = WaxwaneSettings(),
+        store: SettingsStore? = nil
     ) -> SettingsHarness {
         let provider = FakeUsageProvider(agent: .claudeCode, results: [.success([])])
         let sleeper = FakeSleeper()
@@ -227,7 +233,7 @@ private final class GatedHTTP: HTTPFetching {
             spawner: spawner, locator: FakeLocator(), notifier: RecordingNotifier(),
             sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {})
         let store = store ?? SettingsStore(url: tempURL("settings.json"))
-        let claude = SecondaryClaudeActions(threshold: threshold)
+        let claude = SecondaryClaudeActions(threshold: threshold, thresholdFailure: thresholdFailure)
         // Registered as the settings say unless a test says otherwise, so `reload()` has nothing to save.
         let loginItem = SecondaryLoginItem(
             fails: loginFails, enabled: loginEnabled ?? initial.startAtLogin, available: loginAvailable,
@@ -519,6 +525,33 @@ private final class GatedHTTP: HTTPFetching {
         #expect(h.model.threshold == nil)
         await h.model.setThreshold(90)
         #expect(h.model.errorMessage == "claude-swap isn't set up")
+    }
+
+    /// No note while the threshold loads or once it's read; otherwise the note says why there's none.
+    @Test func thresholdNoteWhileLoadingAndOnceRead() async {
+        let h = makeSettings(threshold: 95)
+        #expect(h.model.thresholdNote == nil)
+        await h.model.reload()
+        #expect(h.model.threshold == 95)
+        #expect(h.model.thresholdNote == nil)
+    }
+
+    @Test func thresholdNoteWithoutClaudeSwap() async {
+        let unset = makeSettings(actions: false)
+        await unset.model.reload()
+        #expect(unset.model.thresholdNote == "Needs claude-swap")
+
+        let notFound = makeSettings(thresholdFailure: .executableNotFound("cswap"))
+        await notFound.model.reload()
+        #expect(notFound.model.threshold == nil)
+        #expect(notFound.model.thresholdNote == "Needs claude-swap")
+    }
+
+    @Test func thresholdNoteWhenTheReadFails() async {
+        let h = makeSettings(thresholdFailure: .commandFailed(command: "cswap", message: "boom"))
+        await h.model.reload()
+        #expect(h.model.threshold == nil)
+        #expect(h.model.thresholdNote == "Couldn't read the threshold")
     }
 
     @Test func codexRenameAndRemove() async throws {

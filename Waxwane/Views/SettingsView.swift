@@ -101,7 +101,7 @@ struct SettingsView: View {
     private var autoSwitchSection: some View {
         Section("Auto-switch") {
             Toggle("Switch accounts automatically", isOn: binding(\.autoSwitchEnabled))
-            // claude-swap keeps the threshold; without it there's none to show.
+            // claude-swap keeps the threshold; until it's read there's none to show.
             Picker(selection: Binding(
                 get: { model.threshold },
                 set: { value in
@@ -110,13 +110,13 @@ struct SettingsView: View {
                 })
             ) {
                 if model.threshold == nil {
-                    Text("—").tag(Int?.none)
+                    Text(UsageFormatter.missingValue).tag(Int?.none)
                 }
                 ForEach(SettingsViewModel.thresholds, id: \.self) { Text("\($0)%").tag(Int?.some($0)) }
             } label: {
                 Text("Threshold")
-                if model.threshold == nil {
-                    Text("Needs claude-swap")
+                if let note = model.thresholdNote {
+                    Text(note)
                 }
             }
             .disabled(model.threshold == nil)

@@ -24,8 +24,17 @@ public final class SettingsViewModel {
     public static let thresholds = [80, 90, 95, 98]
 
     public private(set) var settings: WaxwaneSettings
-    /// claude-swap's auto-switch threshold; nil until loaded, or while claude-swap is missing.
+    /// claude-swap's auto-switch threshold; nil until loaded, or when it couldn't be read.
     public private(set) var threshold: Int?
+    /// Why there's no threshold to show: nil while it loads and once it's read.
+    public var thresholdNote: String? {
+        switch thresholdRead {
+        case .loading, .read: nil
+        case .claudeSwapMissing: "Needs claude-swap"
+        case .failed: "Couldn't read the threshold"
+        }
+    }
+    private var thresholdRead = ThresholdRead.loading
     public private(set) var codexHomes: [CodexHome] = []
     /// A readable message for the last failed change, cleared when the next change starts.
     public var errorMessage: String?
@@ -66,7 +75,7 @@ public final class SettingsViewModel {
     /// threshold and the Codex homes.
     public func reload() async {
         reconcileStartAtLogin()
-        threshold = try? await actions?.autoSwitchThreshold()
+        await readThreshold()
         codexHomes = await codexStore.homes()
     }
 
@@ -174,6 +183,28 @@ public final class SettingsViewModel {
 
     // MARK: Auto-switch threshold
 
+    private enum ThresholdRead {
+        case loading, read, claudeSwapMissing, failed
+    }
+
+    private func readThreshold() async {
+        guard let actions else {
+            threshold = nil
+            thresholdRead = .claudeSwapMissing
+            return
+        }
+        do {
+            threshold = try await actions.autoSwitchThreshold()
+            thresholdRead = .read
+        } catch WaxwaneError.executableNotFound {
+            threshold = nil
+            thresholdRead = .claudeSwapMissing
+        } catch {
+            threshold = nil
+            thresholdRead = .failed
+        }
+    }
+
     /// Sets claude-swap's threshold, then restarts auto-switch if it's running so the engine picks it up.
     public func setThreshold(_ pct: Int) async {
         guard Self.thresholds.contains(pct) else { return }
@@ -189,6 +220,7 @@ public final class SettingsViewModel {
             return
         }
         threshold = pct
+        thresholdRead = .read
         switch autoSwitch.state {
         case .running, .starting: autoSwitch.restart()
         case .off, .blocked, .stopped: break

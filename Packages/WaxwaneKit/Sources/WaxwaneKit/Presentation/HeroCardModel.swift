@@ -17,17 +17,15 @@ public struct HeroCardModel: Equatable, Sendable {
     /// "Paused" for an account disabled for auto-switch, as on the account rows.
     public var pausedTag: String?
 
-    /// Shown for a value there's no reading for.
-    public static let missingValue = "—"
-
-    // 5-hour window; `ringText` and `fiveHourCountdown` are `missingValue` when there's no reading.
+    // 5-hour window; `ringText` and `fiveHourCountdown` are `UsageFormatter.missingValue` when there's
+    // no reading.
     public var ringFraction: Double
     public var ringText: String
     public var ringCaption: String
     public var fiveHourCountdown: String
     public var fiveHourAbsolute: String?
 
-    // Weekly window; `weeklyText` is `missingValue` when there's no reading.
+    // Weekly window; `weeklyText` is `UsageFormatter.missingValue` when there's no reading.
     public var weeklyText: String
     public var weeklyFraction: Double
     public var weeklyCaption: String
@@ -78,7 +76,7 @@ public struct HeroCardModel: Equatable, Sendable {
             if fiveHour?.isAwaitingRefresh == true {
                 "reset, refreshing…"
             } else {
-                futureReset(fiveHour).flatMap { formatter.countdown(to: $0, now: now) } ?? missingValue
+                futureReset(fiveHour).flatMap { formatter.countdown(to: $0, now: now) } ?? UsageFormatter.missingValue
             }
 
         let weeklyResetLine = futureReset(weekly).flatMap { reset in
@@ -120,11 +118,11 @@ public struct HeroCardModel: Equatable, Sendable {
             activeTag: a.isActive ? "Active" : nil,
             pausedTag: a.isDisabled ? "Paused" : nil,
             ringFraction: fraction(fiveHour),
-            ringText: shown(fiveHour).map(formatter.percent) ?? missingValue,
+            ringText: shown(fiveHour).map(formatter.percent) ?? UsageFormatter.missingValue,
             ringCaption: display == .used ? "5h used" : "5h left",
             fiveHourCountdown: fiveHourCountdown,
             fiveHourAbsolute: futureReset(fiveHour).map { formatter.absolute($0, now: now) },
-            weeklyText: shown(weekly).map(formatter.percent) ?? missingValue,
+            weeklyText: shown(weekly).map(formatter.percent) ?? UsageFormatter.missingValue,
             weeklyFraction: fraction(weekly),
             weeklyCaption: display == .used ? "Weekly used" : "Weekly left",
             weeklyResetLine: weeklyResetLine,

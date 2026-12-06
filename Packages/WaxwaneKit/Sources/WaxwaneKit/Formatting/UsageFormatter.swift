@@ -12,6 +12,9 @@ public enum DisplayMode: String, Codable, Sendable, CaseIterable {
 }
 
 public struct UsageFormatter: Sendable {
+    /// Shown for a value there's no reading for.
+    public static let missingValue = "—"
+
     public var calendar: Calendar
     public var locale: Locale
 
