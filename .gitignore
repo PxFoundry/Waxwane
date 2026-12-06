@@ -67,3 +67,14 @@ Waxwane.xcodeproj/
 .build/
 .DS_Store
 build/
+
+# Secrets: signing keys, certificates and credentials never belong in the repo.
+*sparkle-private-key*
+*.p12
+*.p8
+*.pem
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*

@@ -58,7 +58,7 @@ Tagline (README): *AI usage waxes as you work and wanes when the window resets.*
 - **GUI processes don't inherit the login shell's `PATH`.** Executables are located explicitly (§7.5).
 - **claude-swap is installed separately,** via `uv tool install`; Waxwane never bundles it. Current local version: 1.2.0.
 - **Codex CLI** is required for Codex features. The local install is `~/.local/bin/codex` (0.173.0).
-- **Repo:** `/Users/dallas/Code/personal/Waxwane` (GitHub remote, `main` branch).
+- **Repo:** this repository (GitHub remote, `main` branch).
 
 ## 6. Approaches considered
 

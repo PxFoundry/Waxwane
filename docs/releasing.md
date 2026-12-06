@@ -49,14 +49,16 @@ SPARKLE_BIN="$(dirname "$(find ~/Library/Developer/Xcode/DerivedData/Waxwane-*/S
 ```
 
 - **Show the public key:** `"$SPARKLE_BIN/generate_keys" --account app.pxfoundry.waxwane -p`. It must match `SUPublicEDKey` in `Waxwane/Info.plist`.
-- **Back up the private key** and keep the file somewhere safe, such as a password manager:
+- **Back up the private key** and keep the file somewhere safe, such as a password manager. Export it outside the repository, then delete the file once it's stored:
 
   ```sh
-  "$SPARKLE_BIN/generate_keys" --account app.pxfoundry.waxwane -x waxwane-sparkle-private-key
+  "$SPARKLE_BIN/generate_keys" --account app.pxfoundry.waxwane -x ~/Desktop/waxwane-sparkle-private-key
   ```
 
+  Never commit this file. Anyone with it can sign updates that every installed Waxwane will trust. `.gitignore` covers its name, and certificate and key files, as a backstop.
+
   If the key is lost, installed copies can never verify another update. You'd have to ship a new public key, and everyone would have to reinstall by hand once.
-- **Set up another Mac** by importing the backup: `"$SPARKLE_BIN/generate_keys" --account app.pxfoundry.waxwane -f waxwane-sparkle-private-key`.
+- **Set up another Mac** by importing the backup: `"$SPARKLE_BIN/generate_keys" --account app.pxfoundry.waxwane -f ~/Desktop/waxwane-sparkle-private-key`, then delete the file.
 
 ### 4. GitHub CLI
 
