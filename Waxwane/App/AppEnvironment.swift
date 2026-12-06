@@ -91,15 +91,29 @@ import WaxwaneKit
         // The notifier needs the settings view model, which needs the auto-switch host, which needs the
         // notifier; the reference closes the loop once the view model exists.
         let settingsReference = SettingsReference()
+        let notifier = UserNotifier { settingsReference.model?.settings.notificationsEnabled ?? false }
         let autoSwitchPIDFile = AutoSwitchPIDFile(url: root.appending(path: "cswap-auto.pid"))
         let autoSwitch = AutoSwitchHost(
             spawner: runner,
             locator: locator,
-            notifier: UserNotifier { settingsReference.model?.settings.notificationsEnabled ?? false },
+            notifier: notifier,
             pidFile: autoSwitchPIDFile,
             // A `cswap auto` left running by a Waxwane that was killed or crashed would be a second engine.
             reapOrphans: { await OrphanedEngineReaper(pidFile: autoSwitchPIDFile).reap() },
             onSwitch: { Task { await coordinator.refresh(detail: .full, afterChange: true) } })
+
+        // Limits claude-swap doesn't report: every Codex account's, and Claude accounts' while its
+        // auto-switch engine isn't running.
+        let limitStore = LimitAlertStore(url: root.appending(path: "limit-alerts.json"))
+        let limitWatcher = LimitWatcher(
+            log: limitStore.load(),
+            save: limitStore.save,
+            notifier: notifier,
+            isWatched: { $0.agent == .codex || autoSwitch.state != .running },
+            formatter: UsageFormatter(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent))
+        coordinator.onAccountsRead = { agent, accounts in
+            Task { await limitWatcher.accountsRead(accounts, of: agent) }
+        }
 
         let claudeSwapStatus = ClaudeSwapStatusViewModel(
             manager: ClaudeSwapManager(

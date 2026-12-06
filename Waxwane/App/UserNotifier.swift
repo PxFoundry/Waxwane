@@ -2,8 +2,8 @@ import Foundation
 import UserNotifications
 import WaxwaneKit
 
-/// Posts auto-switch notifications while the Notifications setting is on. Permission is asked for on
-/// the first post, not at launch.
+/// Posts auto-switch and limit notifications while the Notifications setting is on. Permission is
+/// asked for on the first post, not at launch.
 actor UserNotifier: Notifying {
     private let isEnabled: @MainActor @Sendable () -> Bool
     private var hasRequestedAuthorization = false

@@ -46,6 +46,10 @@ public final class UsageCoordinator {
         }
     }
 
+    /// Called with each agent's accounts as a provider returns them, after the snapshot shows them.
+    /// Not called for the cache or a failed read.
+    @ObservationIgnored public var onAccountsRead: (@MainActor (Agent, [Account]) -> Void)?
+
     @ObservationIgnored private var inFlight: [Agent: Fetch] = [:]
     /// Agents a refresh asked for while they were fetching, with the detail asked for. That fetch may
     /// predate what prompted the request, such as a user action, so each is fetched once more after it.
@@ -223,6 +227,7 @@ public final class UsageCoordinator {
                 updatedAt: updatedAt)
             providerErrors[agent] = nil
             lastLiveUpdate = takenAt
+            onAccountsRead?(agent, accounts)
             return true
         case .failure(let error):
             // A fetch cancelled with the refresh that asked for it says nothing about the provider's health.

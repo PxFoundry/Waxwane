@@ -63,6 +63,23 @@ import Testing
         #expect(!coordinator.isShowingCachedSnapshot)
     }
 
+    // MARK: Reads
+
+    @Test func reportsEachLiveReadButNotTheCacheOrFailures() async {
+        let codexAccount = account(.codex, "main")
+        let cache = FakeSnapshotCache(Snapshot(accounts: [account(.claudeCode, "cached")], takenAt: .distantPast))
+        let claude = FakeUsageProvider(agent: .claudeCode, results: [.failure(WaxwaneError.executableNotFound("cswap"))])
+        let codex = FakeUsageProvider(agent: .codex, results: [.success([codexAccount])])
+        let coordinator = makeCoordinator([claude, codex], cache: cache)
+        var reads: [(Agent, [Account])] = []
+        coordinator.onAccountsRead = { reads.append(($0, $1)) }
+
+        await coordinator.loadCached()
+        await coordinator.refresh(detail: .background)
+        #expect(reads.map(\.0) == [.codex])
+        #expect(reads.first?.1 == [codexAccount])
+    }
+
     // MARK: Failures
 
     @Test func claudeProviderFailureKeepsCodex() async {

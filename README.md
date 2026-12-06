@@ -229,7 +229,7 @@ The tools Waxwane runs get a `PATH` that includes these folders, because claude-
 
 ## Notifications
 
-Waxwane posts a notification when the auto-switch engine reports something:
+Waxwane posts a notification when an account reaches a limit or the auto-switch engine reports something:
 
 | Notification | When |
 |---|---|
@@ -238,6 +238,10 @@ Waxwane posts a notification when the auto-switch engine reports something:
 | **All accounts exhausted** | Every account hit its limit, with the earliest reset time when known |
 | **Configuration warning** | claude-swap found a problem in its configuration |
 | **Auto-switch error** | The engine reported an error. Each distinct message shows at most once an hour. |
+| **Codex limit reached** / **Claude limit reached** | An account used all of its 5-hour or weekly limit, with when it resets |
+| **Codex limit reset** / **Claude limit reset** | A limit Waxwane told you about has reset, so the account is ready again |
+
+Limit notifications cover every Codex account. For Claude accounts they're only sent while auto-switch isn't running, since claude-swap's engine already tells you when it switches away from an account or every account is used up. Each limit is announced once per limit period, even across restarts. Disabled accounts are left out.
 
 macOS asks for permission the first time Waxwane has something to tell you, not at launch. To turn them off, use the Notifications toggle in Settings, or System Settings → Notifications → Waxwane.
 
