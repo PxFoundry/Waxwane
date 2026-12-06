@@ -2,11 +2,17 @@ import Foundation
 import Testing
 @testable import WaxwaneKit
 
-@Suite struct CodexEnrollerTests {
-    private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "waxwane-enroll-\(UUID().uuidString)")
+/// A class, so each test's temporary root is removed when the test ends.
+@Suite final class CodexEnrollerTests {
+    private let root: URL
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "waxwane-enroll-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
     }
 
     private static func accountJSON(_ email: String) -> String {
@@ -35,7 +41,7 @@ import Testing
 
     @Test func enrollsNewAccount() async throws {
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
-        let (enroller, store, _) = makeEnroller(root: try makeRoot(), rpc: rpc)
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         let account = try await enroller.enroll(displayName: "Work", knownEmails: ["main@example.com"])
         #expect(account.email == "new@example.com")
         #expect(await store.homes().count == 2)
@@ -44,7 +50,6 @@ import Testing
     }
 
     @Test func duplicateOfMainIsRejected() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("MAIN@example.com"))
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         await #expect(throws: WaxwaneError.duplicateCodexAccount(email: "MAIN@example.com")) {
@@ -56,7 +61,6 @@ import Testing
     }
 
     @Test func loginFailureCleansUp() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, store, _) = makeEnroller(root: root, exitCode: 1, rpc: rpc)
         await #expect(throws: WaxwaneError.loginCancelled) {
@@ -68,7 +72,6 @@ import Testing
     }
 
     @Test func loginUsesPrivateHome() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, store, runner) = makeEnroller(root: root, rpc: rpc)
         _ = try await enroller.enroll(displayName: nil, knownEmails: [])
@@ -82,7 +85,6 @@ import Testing
     }
 
     @Test func missingCodexFailsBeforeCreatingHome() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC()
         let (enroller, _, runner) = makeEnroller(root: root, locator: FakeLocator(found: false), rpc: rpc)
         await #expect(throws: WaxwaneError.executableNotFound("codex")) {
@@ -93,7 +95,6 @@ import Testing
     }
 
     @Test func readFailureCleansUpAndRethrows() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(failing: ["account/read"])
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         await #expect(throws: WaxwaneError.timeout) {
@@ -105,7 +106,6 @@ import Testing
     }
 
     @Test func missingEmailIsAFailedEnrolment() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: #"{"account":null}"#)
         let (enroller, _, _) = makeEnroller(root: root, rpc: rpc)
         await #expect(
@@ -122,7 +122,6 @@ import Testing
     /// The snapshot can lack main's email (its read fell back to the session log, or failed), so
     /// main is read live at enrolment.
     @Test func duplicateOfLiveMainIsRejectedWithoutSnapshot() async throws {
-        let root = try makeRoot()
         let main = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
         let rpc = FakeCodexRPC(account: Self.accountJSON("Main@Example.com"))
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc, main: main)
@@ -137,7 +136,6 @@ import Testing
     }
 
     @Test func unreadableMainRefusesEnrolment() async throws {
-        let root = try makeRoot()
         let main = FakeCodexRPC(failing: ["account/read"])
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc, main: main)
@@ -155,13 +153,12 @@ import Testing
     @Test func signedOutMainAllowsEnrolment() async throws {
         let main = FakeCodexRPC(account: #"{"account":null}"#)
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
-        let (enroller, store, _) = makeEnroller(root: try makeRoot(), rpc: rpc, main: main)
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc, main: main)
         _ = try await enroller.enroll(displayName: nil, knownEmails: [])
         #expect(await store.homes().count == 2)
     }
 
     @Test func duplicateOfStoredExtraIsRejected() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("side@example.com"))
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         let existing = try await store.createPendingHome()
@@ -175,7 +172,6 @@ import Testing
     }
 
     @Test func enrolmentStoresTheEmail() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, _, _) = makeEnroller(root: root, rpc: rpc)
         _ = try await enroller.enroll(displayName: nil, knownEmails: [])
@@ -185,7 +181,7 @@ import Testing
     /// With no name given, the spec §8.4 default applies: workspace name, else the email name.
     @Test func blankNameUsesTheSpecDefault() async throws {
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
-        let (enroller, store, _) = makeEnroller(root: try makeRoot(), rpc: rpc)
+        let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         let account = try await enroller.enroll(displayName: nil, knownEmails: [])
         #expect(account.displayName == "new")
         #expect(await store.homes().last?.displayName == nil)
@@ -195,7 +191,6 @@ import Testing
 
     /// A connection to the new home that can't be opened fails the enrolment and removes the home.
     @Test func connectorFailureCleansUp() async throws {
-        let root = try makeRoot()
         let store = CodexHomeStore(root: root)
         let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
@@ -210,7 +205,6 @@ import Testing
 
     /// If the list can't be saved, the account isn't added and its home is removed.
     @Test func commitFailureCleansUp() async throws {
-        let root = try makeRoot()
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, store, _) = makeEnroller(root: root, rpc: rpc)
         // A non-empty directory where the list goes makes the save fail, whoever runs the test.
