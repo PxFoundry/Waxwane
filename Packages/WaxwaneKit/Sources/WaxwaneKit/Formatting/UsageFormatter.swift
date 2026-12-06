@@ -50,9 +50,9 @@ public struct UsageFormatter: Sendable {
         return "\(weekday) \(time)"
     }
 
-    /// A whole-number percentage; "—" for a value that isn't a number, and out-of-range values are clamped.
+    /// A whole-number percentage; `missingValue` for a value that isn't a number, and out-of-range values are clamped.
     public func percent(_ v: Double) -> String {
-        guard v.isFinite else { return "—" }
+        guard v.isFinite else { return Self.missingValue }
         return "\(Int(min(max(v, 0), 999_999).rounded()))%"
     }
 

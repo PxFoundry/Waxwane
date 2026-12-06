@@ -35,9 +35,9 @@ import Testing
     @Test func percentSurvivesNonFiniteAndHugeValues() {
         let f = formatter
         #expect(f.percent(37.6) == "38%")
-        #expect(f.percent(.nan) == "—")
-        #expect(f.percent(.infinity) == "—")
-        #expect(f.percent(-.infinity) == "—")
+        #expect(f.percent(.nan) == UsageFormatter.missingValue)
+        #expect(f.percent(.infinity) == UsageFormatter.missingValue)
+        #expect(f.percent(-.infinity) == UsageFormatter.missingValue)
         #expect(f.percent(1e30) == "999999%")
         #expect(f.percent(-5) == "0%")
     }
