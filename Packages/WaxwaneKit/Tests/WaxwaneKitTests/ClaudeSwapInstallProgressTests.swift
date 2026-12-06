@@ -4,8 +4,9 @@ import Synchronization
 import Testing
 @testable import WaxwaneKit
 
-/// Plays a claude-swap install: `uv tool install` prints `progress` and then waits for the test to
-/// call `finish()` before exiting with `stdout`. Other commands answer as an installed claude-swap.
+/// Plays a claude-swap install: `uv tool install` prints `progress` on stderr, waits for the test to
+/// call `finish()`, then prints `stdout` and exits. Like `ProcessRunner`, it hands over every line of
+/// both streams as it's printed. Other commands answer as an installed claude-swap.
 private final class InstallScript: ProcessRunning {
     private let progress: [String]
     private let stdout: String
@@ -29,6 +30,7 @@ private final class InstallScript: ProcessRunning {
         case "tool":
             progress.forEach(onOutputLine)
             await finished.wait(for: 1)
+            stdout.split(separator: "\n").forEach { onOutputLine(String($0)) }
             return ProcessResult(exitCode: 0, stdout: Data(stdout.utf8), stderr: Data(progress.joined(separator: "\n").utf8))
         case "--version":
             return ProcessResult(exitCode: 0, stdout: Data("cswap 1.2.0\n".utf8), stderr: Data())
@@ -40,9 +42,16 @@ private final class InstallScript: ProcessRunning {
 
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct ClaudeSwapInstallProgressTests {
+    /// Where each test's settings live; removed when the test ends.
+    private let directory = FileManager.default.temporaryDirectory
+        .appending(path: "waxwane-install-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+    private func removeDirectory() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     private func makeModel(_ script: InstallScript) async -> ClaudeSwapStatusViewModel {
-        let store = SettingsStore(
-            url: FileManager.default.temporaryDirectory.appending(path: "waxwane-install-\(UUID().uuidString)/settings.json"))
+        let store = SettingsStore(url: directory.appending(path: "settings.json"))
         try? await store.save(WaxwaneSettings(lastUpdateCheck: ManualClock().now()))
         let autoSwitch = AutoSwitchHost(
             spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(),
@@ -60,6 +69,7 @@ private final class InstallScript: ProcessRunning {
     @Test func installShowsProgressWhileItRuns() async {
         let script = InstallScript(progress: ["Resolved 3 packages in 120ms", "Installed 1 executable: cswap"], stdout: "done\n")
         let model = await makeModel(script)
+        defer { removeDirectory() }
         let install = Task { await model.install() }
 
         await waitForOutput(model, "Resolved 3 packages in 120ms\nInstalled 1 executable: cswap")
@@ -67,8 +77,8 @@ private final class InstallScript: ProcessRunning {
         script.finish()
         await install.value
 
-        // Once finished, the output is the command's own, as before.
-        #expect(model.lastOutput == "done\n")
+        // The progress stays, with the command's stdout after it.
+        #expect(model.lastOutput == "Resolved 3 packages in 120ms\nInstalled 1 executable: cswap\ndone")
         #expect(!model.busy)
     }
 
@@ -76,6 +86,7 @@ private final class InstallScript: ProcessRunning {
     @Test func progressStaysWhenTheInstallPrintsNothingElse() async {
         let script = InstallScript(progress: ["Resolved 3 packages in 120ms"], stdout: "")
         let model = await makeModel(script)
+        defer { removeDirectory() }
         let install = Task { await model.install() }
         await waitForOutput(model, "Resolved 3 packages in 120ms")
         script.finish()

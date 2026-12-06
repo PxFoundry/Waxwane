@@ -621,7 +621,8 @@ private final class GatedHTTP: HTTPFetching {
     @Test func installStoresOutputAndRefreshes() async {
         let (h, _) = await makeStatus()
         await h.model.install()
-        #expect(h.model.lastOutput == "installed\n")
+        // Every line of output, stdout's "installed" then stderr's "boom", as the runner reported them.
+        #expect(h.model.lastOutput == "installed\nboom")
         #expect(h.model.installState == .installed(version: "1.2.0"))
         #expect(!h.model.busy)
     }

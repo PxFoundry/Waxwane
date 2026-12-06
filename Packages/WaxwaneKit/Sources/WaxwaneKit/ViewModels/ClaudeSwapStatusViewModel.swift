@@ -98,8 +98,8 @@ public final class ClaudeSwapStatusViewModel {
     /// Installs claude-swap, then refreshes and restarts auto-switch, which stopped with "cswap not
     /// found" if it was on. The restart does nothing while auto-switch is off or blocked.
     ///
-    /// The install's output shows in `lastOutput` line by line as it arrives (spec §7.4). Once it
-    /// finishes, `lastOutput` is the command's stdout, or the progress if stdout was empty.
+    /// The install's output shows in `lastOutput` line by line as it arrives (spec §7.4), stderr's
+    /// progress and stdout alike, and stays there once it finishes. If it fails, the error replaces it.
     public func install() async {
         busy = true
         defer { busy = false }
@@ -112,19 +112,18 @@ public final class ClaudeSwapStatusViewModel {
             }
             return shown.joined(separator: "\n")
         }
-        let result: Result<String, any Error>
+        let failure: (any Error)?
         do {
-            result = .success(try await manager.install { continuation.yield($0) })
+            // The lines include stdout's, so the transcript already ends with the command's own output.
+            _ = try await manager.install { continuation.yield($0) }
+            failure = nil
         } catch {
-            result = .failure(error)
+            failure = error
         }
         continuation.finish()
-        let progressText = await progress.value
-        switch result {
-        case .success(let output):
-            lastOutput = output.isEmpty ? progressText : output
-        case .failure(let error):
-            lastOutput = userMessage(for: error)
+        lastOutput = await progress.value
+        if let failure {
+            lastOutput = userMessage(for: failure)
             return
         }
         await refresh(force: false)
