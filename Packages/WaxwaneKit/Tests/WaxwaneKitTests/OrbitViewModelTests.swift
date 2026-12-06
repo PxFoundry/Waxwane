@@ -192,6 +192,43 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(h.model.formatter.calendar == Calendar.autoupdatingCurrent)
     }
 
+    /// Claude read live, Codex still from the cache: the footer words the saved Codex reading's age,
+    /// never the live Claude reading's.
+    private func footerWithLiveClaudeAndCachedCodex(codexStatus: AccountStatus) async -> FooterModel {
+        let clock = ManualClock()
+        let log = OrbitEventLog()
+        let all = PreviewFixtures.snapshot(now: clock.now()).accounts
+        var codex = all.filter { $0.agent == .codex }
+        codex[0].status = codexStatus
+        let cache = FakeSnapshotCache(Snapshot(
+            accounts: codex, takenAt: clock.now().addingTimeInterval(-2 * 3600),
+            updatedAt: [.codex: clock.now().addingTimeInterval(-2 * 3600)]))
+        let coordinator = UsageCoordinator(
+            providers: [LoggingProvider(agent: .claudeCode, accounts: all.filter { $0.agent == .claudeCode }, log: log)],
+            cache: cache, now: { clock.now() })
+        await coordinator.loadCached()
+        await coordinator.refresh(detail: .background)
+        clock.advance(by: 10 * 60)
+        let model = OrbitViewModel(
+            coordinator: coordinator, actions: nil,
+            autoSwitch: AutoSwitchHost(
+                spawner: FakeAutoSpawner(), locator: FakeLocator(), notifier: RecordingNotifier(),
+                sleep: { try await InstantSleeper().sleep($0) }, onSwitch: {}),
+            settings: { WaxwaneSettings() }, updateSettings: { _ in },
+            claudeSwapState: { .installed(version: "1.2.0") }, updateAvailable: { nil }, now: { clock.now() })
+        return model.footer
+    }
+
+    @Test func savedDataAgeIsTheCachedAgentsNotTheLiveOnes() async {
+        let footer = await footerWithLiveClaudeAndCachedCodex(codexStatus: .ok)
+        #expect(footer.updatedText == "Saved data from 2h ago")
+    }
+
+    @Test func savedDataWithoutAnAgeDoesNotUseTheLiveAgentsAge() async {
+        let footer = await footerWithLiveClaudeAndCachedCodex(codexStatus: .sessionLog)
+        #expect(footer.updatedText == "Showing saved data")
+    }
+
     @Test func emptyRPCMessageGetsFallbackText() async {
         let h = await makeHarness(failure: .rpc(code: -32000, message: ""))
         await h.model.switchTo(work)

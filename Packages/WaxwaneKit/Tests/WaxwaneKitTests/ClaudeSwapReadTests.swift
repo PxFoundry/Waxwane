@@ -114,6 +114,24 @@ import Testing
         #expect(extra?.used == 6)
     }
 
+    @Test func spendWithOnlyALimitIsNotExtraUsage() {
+        let json = #"""
+        {"number":1,"email":"a@b.c","active":true,"usageStatus":"ok","usage":{"spend":{"limit":50.0}}}
+        """#
+        let dto = try! JSONDecoder().decode(CswapAccountDTO.self, from: Data(json.utf8))
+        #expect(ClaudeSwapCLI.map(dto).extraUsage == nil)
+    }
+
+    @Test func errorEnvelopeWithoutMessageStillFails() async throws {
+        let runner = FakeRunner { _ in
+            ProcessResult(exitCode: 0, stdout: Data(#"{"schemaVersion":1,"error":{"type":"cli_error"}}"#.utf8), stderr: Data())
+        }
+        let cli = ClaudeSwapCLI(runner: runner, locator: FakeLocator())
+        await #expect(throws: WaxwaneError.commandFailed(command: "cswap list --json", message: "claude-swap reported an error")) {
+            try await cli.accounts(detail: .full)
+        }
+    }
+
     @Test func unparseableDateKeepsTheRestOfTheRecord() {
         let json = #"""
         {"number":1,"email":"a@b.c","active":true,"usageStatus":"ok","usageFetchedAt":"yesterday",
