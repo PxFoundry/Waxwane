@@ -8,7 +8,8 @@
 # --dry-run    Build, sign, package and write the appcast into build/release/<version>/, but don't
 #              notarize, commit, tag, push or publish.
 # --build      Use this build number instead of the one after the latest release's (for testing).
-# --notes-file Release notes for GitHub; without it, GitHub generates them from the commits.
+# --notes-file Release notes (Markdown) for Sparkle's update window and GitHub; without it, they list
+#              the commits since the latest release.
 
 set -euo pipefail
 
@@ -62,6 +63,8 @@ if [[ -n "$latest_tag" ]]; then
         || die "$version isn't newer than the latest release, $latest"
     git rev-parse -q --verify "refs/tags/v$version" >/dev/null && die "tag v$version already exists"
     previous_build="$(git show "$latest_tag:project.yml" | sed -n 's/^ *CURRENT_PROJECT_VERSION: *//p' | head -1)"
+    [[ "$previous_build" =~ ^[0-9]+$ || -n "$build_override" ]] \
+        || die "couldn't read CURRENT_PROJECT_VERSION from project.yml at $latest_tag; pass --build"
     build=$((${previous_build:-0} + 1))
 else
     build=1
@@ -148,7 +151,8 @@ stage="$out/dmg"
 mkdir -p "$stage"
 ditto "$app" "$stage/Waxwane.app"
 ln -s /Applications "$stage/Applications"
-diskutil image create from --format UDZO --volumeName "Waxwane" "$stage" "$dmg" >/dev/null
+diskutil image create from --format UDZO --volumeName "Waxwane" "$stage" "$dmg" >"$out/dmg.log" 2>&1 \
+    || { cat "$out/dmg.log"; die "couldn't make the DMG"; }
 rm -rf "$stage"
 codesign --sign "$identity_hash" --timestamp "$dmg"
 
@@ -164,7 +168,22 @@ if ! $dry_run; then
     xcrun stapler validate "$dmg"
 fi
 
+step "Writing the release notes"
+# One set of notes for both Sparkle's update window and the GitHub release.
+notes="$out/notes.md"
+if [[ -n "$notes_file" ]]; then
+    cp "$notes_file" "$notes"
+elif [[ -n "$latest_tag" ]]; then
+    { git log --no-merges --format='- %s' "$latest_tag..HEAD" | grep -v '^- Release [0-9]' || true; } >"$notes"
+    [[ -s "$notes" ]] || echo "- Small fixes and improvements." >"$notes"
+else
+    echo "The first release of Waxwane." >"$notes"
+fi
+cat "$notes"
+
 step "Writing the appcast"
+# The notes go in a CDATA section, so split any "]]>" in them across two sections.
+notes_cdata="$(sed 's/]]>/]]]]><![CDATA[>/g' "$notes")"
 signature="$("$sign_update" --account "$SPARKLE_ACCOUNT" "$dmg")"
 [[ "$signature" == *edSignature=* ]] || die "sign_update didn't sign the DMG: $signature"
 pub_date="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
@@ -180,7 +199,8 @@ cat >"$out/appcast.xml" <<EOF
             <sparkle:version>$build</sparkle:version>
             <sparkle:shortVersionString>$version</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>$MIN_SYSTEM</sparkle:minimumSystemVersion>
-            <sparkle:releaseNotesLink>https://github.com/$REPO/releases/tag/v$version</sparkle:releaseNotesLink>
+            <description sparkle:format="markdown"><![CDATA[$notes_cdata]]></description>
+            <sparkle:fullReleaseNotesLink>https://github.com/$REPO/releases</sparkle:fullReleaseNotesLink>
             <enclosure url="https://github.com/$REPO/releases/download/v$version/Waxwane-$version.dmg" type="application/octet-stream" $signature />
         </item>
     </channel>
@@ -214,6 +234,4 @@ git tag -a "v$version" -m "Waxwane $version"
 git push --quiet origin main "v$version"
 
 step "Publishing the GitHub release"
-notes_args=(--generate-notes)
-[[ -n "$notes_file" ]] && notes_args=(--notes-file "$notes_file")
-gh release create "v$version" "$dmg" "$out/appcast.xml" --repo "$REPO" --title "Waxwane $version" "${notes_args[@]}"
+gh release create "v$version" "$dmg" "$out/appcast.xml" --repo "$REPO" --title "Waxwane $version" --notes-file "$notes"

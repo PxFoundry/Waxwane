@@ -77,7 +77,7 @@ The user picked **B**.
    - The script writes `appcast.xml` from a template with one item: `sparkle:version` (build), `sparkle:shortVersionString`, `sparkle:minimumSystemVersion` 26.0, a `releaseNotesLink` to the GitHub release page, and an enclosure pointing at `https://github.com/PxFoundry/Waxwane/releases/download/v<version>/Waxwane-<version>.dmg` with its length and `edSignature`.
 9. **Confirm**, then:
    - push the release commit and tag
-   - `gh release create v<version> Waxwane-<version>.dmg appcast.xml --title "Waxwane <version>" --generate-notes` (or `--notes-file` when given)
+   - `gh release create v<version> Waxwane-<version>.dmg appcast.xml --title "Waxwane <version>" --notes-file <notes>`, with the same Markdown notes the appcast embeds for Sparkle's window (from `--notes-file`, or the commit subjects since the latest release)
 10. Build outputs go in `build/release/<version>/`, which is git-ignored.
 
 ### One-time setup (`scripts/release-setup.md`, linked from the README)

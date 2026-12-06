@@ -60,12 +60,14 @@ final class SparkleUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
 
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    /// A check the user started shows Sparkle's window straight away; a background one leaves it to the
-    /// badge.
+    /// A background check always leaves the update to the badge, even right after launch, when Sparkle
+    /// would otherwise call it "immediate focus" and open its window. Waxwane starts at login and has no
+    /// Dock icon, so that window would open unasked, often behind other apps. A check the user starts
+    /// isn't a scheduled one and still shows Sparkle's window straight away.
     nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
         _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        immediateFocus
+        false
     }
 
     /// Sparkle calls its user driver delegate on the main thread.

@@ -79,6 +79,8 @@ SPARKLE_BIN="$(dirname "$(find ~/Library/Developer/Xcode/DerivedData/Waxwane-*/S
    scripts/release.sh --notes-file notes.md 0.2.0
    ```
 
+   The release notes show in Sparkle's update window and on the GitHub release. Write them in Markdown. Without `--notes-file`, they list the commit subjects since the latest release, leaving out "Release x.y.z" commits. The first release just says so. The script prints the notes and saves them to `build/release/<version>/notes.md`.
+
    Notarization usually takes a few minutes per submission, and there are two: the app, then the DMG. At the end the script shows a summary and asks **Publish Waxwane 0.2.0 to GitHub? [y/N]**. Anything but `y` stops there, leaving the build in `build/release/0.2.0/` and git untouched.
 
 4. On `y` it does the following:
