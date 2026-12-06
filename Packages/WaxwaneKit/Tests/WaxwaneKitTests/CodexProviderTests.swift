@@ -128,6 +128,48 @@ import Testing
         #expect(rpc.closeCount == 1)
     }
 
+    /// A read cancelled with its refresh says nothing about Codex, so it isn't shown as a failure or
+    /// replaced by the session log: the cancellation goes to the coordinator, which ignores it.
+    @Test func cancelledConnectionIsRethrown() async throws {
+        let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
+        let provider = CodexProvider(
+            store: CodexHomeStore(root: try makeRoot()),
+            connector: { _ in throw CancellationError() },
+            rollout: rollout)
+        await #expect(throws: CancellationError.self) { try await provider.accounts(detail: .full) }
+    }
+
+    @Test func cancelledCallIsRethrownAndClosesTheClient() async throws {
+        let rpc = CancellingCodexRPC()
+        let provider = CodexProvider(
+            store: CodexHomeStore(root: try makeRoot()),
+            connector: { _ in rpc },
+            rollout: try emptyRollout())
+        await #expect(throws: CancellationError.self) { try await provider.accounts(detail: .full) }
+        #expect(rpc.closeCount == 1)
+    }
+
+    /// Reads that finished although their task was cancelled aren't returned as current.
+    @Test func cancellationDuringTheReadsIsThrownAfterThem() async throws {
+        let rpc = FakeCodexRPC()
+        let connecting = Occurrences()
+        let proceed = Occurrences()
+        let provider = CodexProvider(
+            store: CodexHomeStore(root: try makeRoot()),
+            connector: { _ in
+                connecting.record()
+                await proceed.wait(for: 1)
+                return rpc
+            },
+            rollout: try emptyRollout())
+        let read = Task { try await provider.accounts(detail: .full) }
+        await connecting.wait(for: 1)
+        read.cancel()
+        proceed.record()
+        await #expect(throws: CancellationError.self) { try await read.value }
+        #expect(rpc.closeCount == 1)
+    }
+
     @Test func oneHomeFailingKeepsOthers() async throws {
         let store = CodexHomeStore(root: try makeRoot())
         let extra = try await store.createPendingHome()

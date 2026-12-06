@@ -46,3 +46,18 @@ final class FakeCodexRPC: CodexRPC {
         state.withLock { $0.closeCount += 1 }
     }
 }
+
+/// A `CodexRPC` whose calls are cancelled, as when the refresh that started them is.
+final class CancellingCodexRPC: CodexRPC {
+    private let closes = Mutex(0)
+
+    var closeCount: Int { closes.withLock { $0 } }
+
+    func call<P: Encodable & Sendable, R: Decodable & Sendable>(_ method: String, params: P) async throws -> R {
+        throw CancellationError()
+    }
+
+    func close() async {
+        closes.withLock { $0 += 1 }
+    }
+}

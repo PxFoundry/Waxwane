@@ -26,15 +26,19 @@ public struct CodexProvider: UsageProvider {
         case failed(String)
     }
 
+    /// - Throws: `CancellationError` when the task is cancelled; a cancelled read says nothing about
+    ///   Codex, so it isn't reported as a failure.
     public func accounts(detail: FetchDetail) async throws -> [Account] {
         let homes = await store.homes()
         var outcomes = [Outcome?](repeating: nil, count: homes.count)
-        await withTaskGroup(of: (Int, Outcome).self) { group in
+        try await withThrowingTaskGroup(of: (Int, Outcome).self) { group in
             for (index, home) in homes.enumerated() {
-                group.addTask { (index, await read(home, detail: detail)) }
+                group.addTask { (index, try await read(home, detail: detail)) }
             }
-            for await (index, outcome) in group { outcomes[index] = outcome }
+            for try await (index, outcome) in group { outcomes[index] = outcome }
         }
+        // Reads that ignored the cancellation and finished anyway aren't current.
+        try Task.checkCancellation()
 
         // Main's email from a live read, else from its last live read, for the duplicate flag.
         let mainEmail: String?
@@ -105,7 +109,8 @@ public struct CodexProvider: UsageProvider {
 
     // MARK: Private
 
-    private func read(_ home: CodexHome, detail: FetchDetail) async -> Outcome {
+    /// Rethrows only cancellation; every other failure is an outcome.
+    private func read(_ home: CodexHome, detail: FetchDetail) async throws -> Outcome {
         let directory = await store.directory(for: home)
         do {
             let client = try await connector(directory)
@@ -120,6 +125,8 @@ public struct CodexProvider: UsageProvider {
                 await client.close()
                 throw error
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             if home.isMain, let (limits, modified) = try? rollout.latest() {
                 return .sessionLog(limits: limits, modified: modified)
