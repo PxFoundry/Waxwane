@@ -67,23 +67,47 @@ import Testing
         #expect(loaded == expected)
     }
 
-    /// A temp file left by a save that crashed before replacing the settings is removed on load; other
-    /// files are left alone.
-    @Test func loadRemovesTempFilesLeftByAnInterruptedSave() async throws {
+    /// Writes a temp file named as `AtomicJSONFile.write` names them, last modified `age` seconds ago.
+    private func tempFile(for name: String, in dir: URL, age: TimeInterval) throws -> URL {
+        let file = dir.appendingPathComponent(".\(name).\(UUID().uuidString).tmp")
+        try Data("{".utf8).write(to: file)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: file.path)
+        return file
+    }
+
+    /// A temp file left by a save that crashed before replacing the settings is removed on load once
+    /// it's old enough. A recent one may be another Waxwane's save in progress, as when a debug build and
+    /// an installed one share the directory, so it stays. Other files are left alone.
+    @Test func loadRemovesOnlyOldTempFilesLeftByAnInterruptedSave() async throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("settings.json")
         let store = SettingsStore(url: url)
         try await store.save(WaxwaneSettings(displayMode: .remaining))
-        let orphan = dir.appendingPathComponent(".settings.json.\(UUID().uuidString).tmp")
-        try Data("{".utf8).write(to: orphan)
+        _ = try tempFile(for: "settings.json", in: dir, age: 60)
+        let inProgress = try tempFile(for: "settings.json", in: dir, age: 1)
         let unrelated = [".snapshot.json.\(UUID().uuidString).tmp", "settings.json.tmp", "notes.txt"]
             .map { dir.appendingPathComponent($0) }
         for file in unrelated { try Data().write(to: file) }
 
         #expect(await store.load().displayMode == .remaining)
         let names = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path))
-        #expect(names == Set(["settings.json"] + unrelated.map(\.lastPathComponent)))
+        #expect(names == Set(["settings.json", inProgress.lastPathComponent] + unrelated.map(\.lastPathComponent)))
+    }
+
+    /// The snapshot cache follows the same rule.
+    @Test func snapshotCacheLoadRemovesOnlyOldTempFiles() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = SnapshotCache(url: dir.appendingPathComponent("snapshot.json"))
+        await cache.save(Snapshot(accounts: [], takenAt: Date(timeIntervalSince1970: 100)))
+        _ = try tempFile(for: "snapshot.json", in: dir, age: 60)
+        let inProgress = try tempFile(for: "snapshot.json", in: dir, age: 1)
+
+        #expect(await cache.load() != nil)
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path))
+        #expect(names == ["snapshot.json", inProgress.lastPathComponent])
     }
 
     /// A write that fails part-way leaves the previous file in place and no temp file behind. The

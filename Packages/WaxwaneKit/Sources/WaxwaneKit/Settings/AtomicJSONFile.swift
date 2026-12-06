@@ -33,8 +33,13 @@ enum AtomicJSONFile {
 
     private static let tempSuffix = ".tmp"
 
+    /// How long a temp file goes unmodified before it counts as left behind. A write takes far less, so
+    /// a younger one may be another process's write in progress, such as a second Waxwane's.
+    static let leftoverAge: TimeInterval = 30
+
     /// Removes the temp files `write` leaves behind when it's interrupted before replacing `url`, as by
-    /// a crash. Only call it while no write to `url` can be in progress.
+    /// a crash: those last modified at least `leftoverAge` ago. Only call it while this process isn't
+    /// writing `url`.
     static func removeLeftoverTempFiles(for url: URL) {
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
@@ -43,7 +48,12 @@ enum AtomicJSONFile {
         for name in names where name.hasPrefix(prefix) && name.hasSuffix(tempSuffix) {
             let id = name.dropFirst(prefix.count).dropLast(tempSuffix.count)
             guard UUID(uuidString: String(id)) != nil else { continue }
-            try? fm.removeItem(at: dir.appendingPathComponent(name))
+            let file = dir.appendingPathComponent(name)
+            guard let modified = try? fm.attributesOfItem(atPath: file.path(percentEncoded: false))[.modificationDate]
+                    as? Date,
+                Date().timeIntervalSince(modified) >= leftoverAge
+            else { continue }
+            try? fm.removeItem(at: file)
         }
     }
 }
