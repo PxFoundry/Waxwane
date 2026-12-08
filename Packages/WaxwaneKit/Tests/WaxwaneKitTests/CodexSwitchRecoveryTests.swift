@@ -67,6 +67,34 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: homes.journal.path))
     }
 
+    @Test func fileRecoveryStoppedPartwayKeepsBothRefreshedSignIns() throws {
+        let homes = try homes()
+        try auth("first@example.com", refresh: "first-1").write(to: homes.active)
+        try auth("second@example.com", refresh: "second-1").write(to: homes.saved)
+        let files = CodexCredentialExchange(active: homes.active, saved: homes.saved, journal: homes.journal,
+                                            metadata: homes.metadata)
+        try files.exchange(updatedMetadata: Data("after".utf8), deferCommit: true)
+        let refreshedSecond = try auth("second@example.com", refresh: "second-2")
+        let refreshedFirst = try auth("first@example.com", refresh: "first-2")
+        try refreshedSecond.write(to: homes.active)
+        try refreshedFirst.write(to: homes.saved)
+        // The saved home can't be written: recovery stops after restoring the active slot. The journal
+        // lives in the saved home too, so it moves next to the active one for this test.
+        let journal = homes.a.appending(path: "journal")
+        try FileManager.default.moveItem(at: homes.journal, to: journal)
+        let partway = CodexCredentialExchange(active: homes.active, saved: homes.saved, journal: journal,
+                                              metadata: homes.metadata)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: homes.b.path)
+        #expect(throws: (any Error).self) { try partway.recover() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: homes.b.path)
+        #expect(try Data(contentsOf: homes.active) == refreshedFirst)
+        // Only the journal still has the refreshed second sign-in; the next recovery restores it.
+        try partway.recover()
+        #expect(try Data(contentsOf: homes.active) == refreshedFirst)
+        #expect(try Data(contentsOf: homes.saved) == refreshedSecond)
+        #expect(!FileManager.default.fileExists(atPath: journal.path))
+    }
+
     // MARK: Keychain-backed recovery and discard
 
     private func keychainExchange(_ homes: Homes, keychain: FakeCodexKeychain) throws -> CodexMixedCredentialExchange {
@@ -95,6 +123,26 @@ import Testing
         try exchange.recover()
         #expect(try keychain.read(service: CodexKeychainAddress.service, account: activeKey)
             == auth("first@example.com", refresh: "first-1"))
+        #expect(try keychain.read(service: CodexKeychainAddress.service, account: savedKey) == refreshedSecond)
+        #expect(!FileManager.default.fileExists(atPath: homes.journal.path))
+    }
+
+    @Test func keychainRecoveryStoppedPartwayKeepsBothRefreshedSignIns() throws {
+        let homes = try homes()
+        let keychain = FakeCodexKeychain()
+        let exchange = try keychainExchange(homes, keychain: keychain)
+        let activeKey = CodexKeychainAddress.account(for: homes.a)
+        let savedKey = CodexKeychainAddress.account(for: homes.b)
+        let refreshedSecond = try auth("second@example.com", refresh: "second-2")
+        let refreshedFirst = try auth("first@example.com", refresh: "first-2")
+        try keychain.update(service: CodexKeychainAddress.service, account: activeKey, data: refreshedSecond)
+        try keychain.update(service: CodexKeychainAddress.service, account: savedKey, data: refreshedFirst)
+        keychain.blockUpdates(account: savedKey, true)
+        #expect(throws: (any Error).self) { try exchange.recover() }
+        keychain.blockUpdates(account: savedKey, false)
+        #expect(try keychain.read(service: CodexKeychainAddress.service, account: activeKey) == refreshedFirst)
+        try exchange.recover()
+        #expect(try keychain.read(service: CodexKeychainAddress.service, account: activeKey) == refreshedFirst)
         #expect(try keychain.read(service: CodexKeychainAddress.service, account: savedKey) == refreshedSecond)
         #expect(!FileManager.default.fileExists(atPath: homes.journal.path))
     }
@@ -178,6 +226,25 @@ import Testing
         try await store.discardPendingSwitches(mainDirectory: main)
         #expect(await store.homes() == before)
         try await store.requireNoPendingSwitch()
+    }
+
+    @Test func switchingWorksOnceAnUnreadableListIsReplaced() async throws {
+        let root = try temporary.make()
+        let main = root.appending(path: "main")
+        let waxwane = root.appending(path: "waxwane")
+        try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: waxwane, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: waxwane.appending(path: "codex-accounts.json"))
+        let store = CodexHomeStore(root: waxwane, keychain: FakeCodexKeychain())
+        let home = try await store.createPendingHome()
+        let extra = try #require(await store.directory(for: home))
+        try auth("one@example.com", refresh: "one-1").write(to: main.appending(path: "auth.json"))
+        try auth("two@example.com", refresh: "two-1").write(to: extra.appending(path: "auth.json"))
+        await store.rememberMainEmail("one@example.com")
+        // Adding the account sets the unreadable list aside and saves a new one.
+        try await store.commit(home, displayName: "Two", email: "two@example.com")
+        try await store.switchAccount(id: home.id, mainDirectory: main)
+        #expect(await store.homes()[0].email == "two@example.com")
     }
 
     // MARK: Sweep

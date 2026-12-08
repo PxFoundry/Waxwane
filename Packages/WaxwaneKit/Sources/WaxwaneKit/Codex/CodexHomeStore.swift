@@ -37,9 +37,9 @@ public actor CodexHomeStore {
     /// The main account's email at its last live read, or nil if it was signed out or never read.
     private var mainEmail: String?
     private var mainName: String?
-    /// False when the list file existed at launch but couldn't be read; then every home would look
-    /// uncommitted.
-    private let listIsReadable: Bool
+    /// False when the list file existed at launch but couldn't be read, until a save replaces it;
+    /// until then every home would look uncommitted.
+    private var listIsReadable: Bool
     /// True until the unreadable list found at launch has been moved aside, which the first save does.
     private var listNeedsSettingAside: Bool
     /// Homes created in this run and not yet committed or discarded: sign-ins in progress.
@@ -439,6 +439,8 @@ public actor CodexHomeStore {
         let main = mainEmail.map { [CodexHome(id: CodexHome.main.id, displayName: mainName, isMain: true, email: $0)] }
         try encoder.encode((main ?? []) + homes).write(to: listFile, options: .atomic)
         extras = homes
+        // The unreadable list has been set aside and replaced by this one.
+        listIsReadable = true
     }
 
     /// Moves the list that couldn't be read at launch to `codex-accounts.json.corrupt-<time>`, once,

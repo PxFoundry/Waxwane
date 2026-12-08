@@ -122,10 +122,19 @@ struct CodexMixedCredentialExchange {
         // A slot may hold a refreshed copy of either account; restore the newest copy of each.
         let current = [currentActive.keychain, currentActive.file, currentSaved.keychain, currentSaved.file]
             .compactMap { $0 }
-        try restore(record.active, value: files.restorable(original: activeValue, current: current),
-                    file: files.active, key: activeKey)
-        try restore(record.saved, value: files.restorable(original: savedValue, current: current),
-                    file: files.saved, key: savedKey)
+        let restoredActive = files.restorable(original: activeValue, current: current)
+        let restoredSaved = files.restorable(original: savedValue, current: current)
+        // Save the newest copies to the recovery record before overwriting either slot, so a refreshed
+        // sign-in only one slot holds survives recovery stopping partway (see CodexCredentialExchange).
+        if restoredActive != activeValue || restoredSaved != savedValue {
+            let updated = Record(active: Self.slot(record.active, holding: restoredActive),
+                                 saved: Self.slot(record.saved, holding: restoredSaved),
+                                 metadata: record.metadata, updatedMetadata: record.updatedMetadata)
+            try keychain.update(service: CodexKeychainAddress.journalService, account: marker.keychainJournal,
+                                data: JSONEncoder().encode(updated))
+        }
+        try restore(record.active, value: restoredActive, file: files.active, key: activeKey)
+        try restore(record.saved, value: restoredSaved, file: files.saved, key: savedKey)
         try files.write(record.metadata, to: files.metadata)
         try cleanup(marker)
     }
@@ -198,6 +207,11 @@ struct CodexMixedCredentialExchange {
     private func writeSlot(_ slot: Slot, replacement: Data, file: URL, key: String) throws {
         if slot.file != nil { try files.write(replacement, to: file) }
         if slot.keychain != nil { try keychain.update(service: CodexKeychainAddress.service, account: key, data: replacement) }
+    }
+
+    /// `slot` with each store it used holding `value`.
+    private static func slot(_ slot: Slot, holding value: Data) -> Slot {
+        Slot(file: slot.file == nil ? nil : value, keychain: slot.keychain == nil ? nil : value)
     }
 
     /// Writes `value` to the stores `slot` used before the switch.

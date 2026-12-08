@@ -33,8 +33,18 @@ struct CodexCredentialExchange {
             throw ExchangeError.credentialsChanged
         }
         let current = [currentActive, currentSaved]
-        try write(restorable(original: record.active, current: current), to: active)
-        try write(restorable(original: record.saved, current: current), to: saved)
+        let restoredActive = restorable(original: record.active, current: current)
+        let restoredSaved = restorable(original: record.saved, current: current)
+        // Journal the newest copies before overwriting either slot. Otherwise a refreshed sign-in that
+        // only one slot holds would be lost if recovery stopped after the first write, and the next
+        // recovery would fall back to the journalled copy, whose refresh token may have been rotated.
+        if restoredActive != record.active || restoredSaved != record.saved {
+            let updated = Journal(active: restoredActive, saved: restoredSaved, metadata: record.metadata,
+                                  updatedMetadata: record.updatedMetadata)
+            try write(JSONEncoder().encode(updated), to: journal)
+        }
+        try write(restoredActive, to: active)
+        try write(restoredSaved, to: saved)
         try write(record.metadata, to: metadata)
         try FileManager.default.removeItem(at: journal)
     }
