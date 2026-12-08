@@ -6,17 +6,20 @@ public actor CodexEnroller {
     private let runner: any ProcessRunning
     private let locator: any ExecutableLocating
     private let connector: CodexConnector
+    private let gate: CodexAccessGate?
 
     public init(
         store: CodexHomeStore,
         runner: any ProcessRunning,
         locator: any ExecutableLocating,
-        connector: @escaping CodexConnector
+        connector: @escaping CodexConnector,
+        gate: CodexAccessGate? = nil
     ) {
         self.store = store
         self.runner = runner
         self.locator = locator
         self.connector = connector
+        self.gate = gate
     }
 
     /// Runs `codex login` in a new private home and lists the home once it's confirmed to be a new account.
@@ -32,11 +35,35 @@ public actor CodexEnroller {
     ///   main account can't be read, `.loginCancelled` if login exits non-zero, and `CancellationError`
     ///   if the task is cancelled, which also stops `codex login`. Any failure removes the new home.
     public func enroll(displayName: String?, knownEmails: Set<String>) async throws -> Account {
+        try await store.requireNoPendingSwitch()
+        return try await enrollUnlocked(displayName: displayName, knownEmails: knownEmails)
+    }
+
+    private func enrollUnlocked(displayName: String?, knownEmails: Set<String>) async throws -> Account {
         guard let codex = await locator.locate(.codex) else {
             throw WaxwaneError.executableNotFound("codex")
         }
         let home = try await store.createPendingHome()
         do {
+            if let userHome = locator.childEnvironment["HOME"] {
+                try await gate?.acquire()
+                let usesKeychain: Bool
+                do {
+                    try Task.checkCancellation()
+                    try await store.requireNoPendingSwitch()
+                    usesKeychain = try await store.mainUsesKeychainOnly(
+                        directory: URL(filePath: userHome).appending(path: ".codex"))
+                    await gate?.release()
+                } catch {
+                    await gate?.release()
+                    throw error
+                }
+                if usesKeychain {
+                    let directory = await store.directory(ofExtra: home)
+                    try Data("cli_auth_credentials_store = \"keyring\"\n".utf8)
+                        .write(to: directory.appending(path: "config.toml"), options: .atomic)
+                }
+            }
             return try await signIn(home, codex: codex, displayName: displayName, knownEmails: knownEmails)
         } catch {
             try? await store.discardPending(home)
@@ -59,13 +86,19 @@ public actor CodexEnroller {
             throw WaxwaneError.commandFailed(command: "codex login", message: "Codex did not report an account email")
         }
 
-        var taken = knownEmails.union(await store.extraEmails())
-        if let mainEmail = try await mainEmail() { taken.insert(mainEmail.lowercased()) }
-        if taken.contains(email.lowercased()) {
-            throw WaxwaneError.duplicateCodexAccount(email: email)
+        try await gate?.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.requireNoPendingSwitch()
+            var taken = knownEmails.union(await store.extraEmails())
+            if let mainEmail = try await mainEmail() { taken.insert(mainEmail.lowercased()) }
+            if taken.contains(email.lowercased()) { throw WaxwaneError.duplicateCodexAccount(email: email) }
+            try await store.commit(home, displayName: displayName, email: email)
+            await gate?.release()
+        } catch {
+            await gate?.release()
+            throw error
         }
-
-        try await store.commit(home, displayName: displayName, email: email)
         var committed = home
         committed.displayName = displayName
         committed.email = email

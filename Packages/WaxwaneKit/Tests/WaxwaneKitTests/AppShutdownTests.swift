@@ -31,7 +31,7 @@ import Testing
         let coordinator = UsageCoordinator(providers: [provider], cache: FakeSnapshotCache())
         let runner = HangingLoginRunner()
         let enroller = CodexEnroller(
-            store: CodexHomeStore(root: try temporary.make()), runner: runner, locator: FakeLocator(),
+            store: CodexHomeStore(root: try temporary.make(), keychain: FakeCodexKeychain()), runner: runner, locator: FakeLocator(),
             connector: { _ in FakeCodexRPC() })
         let addAccount = AddAccountViewModel(actions: nil, enroller: enroller, coordinator: coordinator)
         let spawner = FakeAutoSpawner()

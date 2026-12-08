@@ -24,12 +24,19 @@ public struct MenuBarPresentation: Equatable, Sendable {
         let activeClaude = accounts.first { $0.agent == .claudeCode && $0.isActive }
         let codexMain = accounts.first { $0.id == .codexMain }
 
-        /// The percentages `numbers` asks for, in the display mode, for the windows with a reading.
-        func values(_ account: Account) -> [(kind: WindowKind, text: String)] {
+        /// The windows to show for an account: those `numbers` asks for, or, for an account with
+        /// neither a 5-hour nor a weekly window (a free Codex plan has only a 30-day one), its others.
+        func kinds(_ account: Account) -> [WindowKind] {
+            guard account.hasStandardWindows else { return account.windows.map(\.kind) }
             var kinds: [WindowKind] = []
             if numbers != .weekly { kinds.append(.fiveHour) }
             if numbers != .fiveHour { kinds.append(.weekly) }
-            return kinds.compactMap { kind in
+            return kinds
+        }
+
+        /// The percentages to show, in the display mode, for the windows with a reading.
+        func values(_ account: Account) -> [(kind: WindowKind, text: String)] {
+            kinds(account).compactMap { kind in
                 used(account, kind).map { (kind, formatter.percent(display.value($0))) }
             }
         }
@@ -39,7 +46,10 @@ public struct MenuBarPresentation: Equatable, Sendable {
         }
 
         let primary = activeClaude ?? codexMain
-        let glyph = primary.flatMap { used($0, .fiveHour) }.map { min(max($0 / 100, 0), 1) }
+        // The 5-hour window fills the glyph; an account without standard windows uses its first other one.
+        let glyph = primary.flatMap { account in
+            used(account, .fiveHour) ?? kinds(account).first { $0 != .weekly }.flatMap { used(account, $0) }
+        }.map { min(max($0 / 100, 0), 1) }
 
         // With nothing to show, such as an active Claude account without windows, the text is empty and
         // only the glyph remains (spec §8.1); another agent's numbers never stand in for it.
@@ -53,9 +63,14 @@ public struct MenuBarPresentation: Equatable, Sendable {
         return MenuBarPresentation(glyphFraction: glyph, text: text, attention: attention)
 
         func activeText(_ account: Account) -> String {
-            let suffixes: [WindowKind: String] =
-                display == .used ? [.fiveHour: " used", .weekly: " weekly"] : [.fiveHour: " left", .weekly: " weekly left"]
-            return values(account).map { $0.text + (suffixes[$0.kind] ?? "") }.joined(separator: " · ")
+            func suffix(_ kind: WindowKind) -> String {
+                switch kind {
+                case .fiveHour: display == .used ? " used" : " left"
+                case .weekly: display == .used ? " weekly" : " weekly left"
+                case .scoped(let name): display == .used ? " \(name) used" : " \(name) left"
+                }
+            }
+            return values(account).map { $0.text + suffix($0.kind) }.joined(separator: " · ")
         }
 
         func segment(_ account: Account) -> String? {

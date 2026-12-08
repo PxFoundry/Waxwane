@@ -85,10 +85,34 @@ import Testing
     }
 
     @Test func runChildLeadsItsOwnProcessGroup() async throws {
-        let result = try await ProcessRunner().run(sh("echo $$; ps -o pgid= -p $$"))
-        let numbers = result.stdoutText.split(whereSeparator: \.isWhitespace)
-        #expect(numbers.count == 2)
-        #expect(numbers.first == numbers.last)
+        let directory = try temporaryDirectory()
+        defer { remove(directory) }
+        let acknowledged = directory.appending(path: "acknowledged")
+        let group = Mutex<(pid_t, pid_t)?>(nil)
+        let result = try await ProcessRunner().run(
+            sh("echo $$; while [ ! -f '\(path(acknowledged))' ]; do sleep 0.02; done", timeout: .seconds(3))
+        ) { line in
+            if let pid = pid_t(line) {
+                group.withLock { $0 = (pid, getpgid(pid)) }
+                FileManager.default.createFile(atPath: acknowledged.path, contents: Data())
+            }
+        }
+        #expect(result.exitCode == 0)
+        let observed = try #require(group.withLock { $0 })
+        #expect(observed.0 == observed.1)
+    }
+
+    @Test func spawnedGroupShutdownWaitsForGrandchild() async throws {
+        var command = sh("(trap '' TERM; exec sleep 30) & echo $!; wait")
+        command.stopsProcessGroup = true
+        let process = try ProcessRunner().spawn(command)
+        var lines = process.stdoutLines.makeAsyncIterator()
+        let line = try #require(await lines.next())
+        let grandchild = try #require(pid_t(line))
+        defer { cleanUp(grandchild) }
+        process.terminate()
+        await process.waitForShutdown()
+        #expect(!isAlive(grandchild))
     }
 
     /// The child exits at once, leaving a grandchild holding its output open; the timeout stops the grandchild.

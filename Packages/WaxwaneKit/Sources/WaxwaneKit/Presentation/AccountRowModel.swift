@@ -36,7 +36,14 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
             : a.displayName
 
         let suffix = display == .used ? "used" : "left"
-        let usage: [UsageSegment] = [(WindowKind.fiveHour, "5h"), (.weekly, "Weekly")].compactMap { kind, label in
+        // An account without 5-hour or weekly windows shows its others, labelled by their names.
+        let kinds: [(WindowKind, String)] = a.hasStandardWindows
+            ? [(.fiveHour, "5h"), (.weekly, "Weekly")]
+            : a.windows.compactMap { window in
+                guard case .scoped(let name) = window.kind else { return nil }
+                return (window.kind, name)
+            }
+        let usage: [UsageSegment] = kinds.compactMap { kind, label in
             guard let window = a.window(kind),
                   let used = EffectiveWindow.make(window, now: now).usedPercent
             else { return nil }
@@ -58,8 +65,7 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
             creditsChip: a.resetCredits?.chip,
             creditsExpiry: a.resetCredits?.expiryText(formatter: formatter, now: now),
             statusNote: a.statusNote(now: now),
-            // Codex accounts are never switched from Waxwane (spec §8.2).
-            showsSwitch: a.agent == .claudeCode && a.canSwitch && !a.isActive && !a.isDisabled,
+            showsSwitch: a.canSwitch && !a.isActive && !a.isDisabled,
             isDimmed: a.isDisabled,
             pausedTag: a.isDisabled ? "Paused" : nil)
     }

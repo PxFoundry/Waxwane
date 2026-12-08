@@ -29,9 +29,11 @@ struct OrbitPanel: View {
 
     /// Measured heights: the parts around the account list, and the first `visibleRowLimit` rows. Nil
     /// until measured, when the estimates below stand in.
+    @State private var switchingCodex: AccountRowModel?
     @State private var topHeight: CGFloat?
     @State private var visibleRowsHeight: CGFloat?
     @State private var footerHeight: CGFloat?
+    @State private var moreAccountsBelow = false
 
     /// Estimates for the first layout pass. The parts around the list are estimated on the high side
     /// (a hero card with a credits chip and extra lines is about 440 pt with the header); at worst the
@@ -48,6 +50,14 @@ struct OrbitPanel: View {
         .frame(width: Self.width)
         .background(Theme.panelBackground)
         .preferredColorScheme(.dark)
+        .alert("Switch Codex account?", isPresented: Binding(
+            get: { switchingCodex != nil }, set: { if !$0 { switchingCodex = nil } }), presenting: switchingCodex
+        ) { row in
+            Button("Switch") { Task { await model.switchTo(row.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Quit Codex and close all Codex terminal and editor sessions before switching. A running session can refresh a login during the switch and sign an account out. Reopen Codex after the switch finishes.")
+        }
     }
 
     private var content: some View {
@@ -174,7 +184,7 @@ struct OrbitPanel: View {
             Text("Other accounts")
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
-            // With more than fit, the count says the list scrolls.
+            // Show the total when the list exceeds its usual row limit.
             if model.rows.count > Self.visibleRowLimit {
                 Text("\(model.rows.count)")
                     .font(Theme.body)
@@ -214,15 +224,27 @@ struct OrbitPanel: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        // A permanent scroll bar (the system default with a mouse) would narrow the rows out of line
-        // with the header; the fade below says there's more instead.
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 1
+        } action: { _, hasMoreBelow in
+            moreAccountsBelow = hasMoreBelow
+        }
+        // Keep the rows aligned with the header; the hint below indicates overflow instead.
         .scrollIndicators(.never)
         .frame(height: min(height, rowsScreenLimit))
         .overlay(alignment: .bottom) {
-            // A hint that more accounts are below. It covers only the last row's bottom padding.
-            if !more.isEmpty {
+            if moreAccountsBelow {
                 LinearGradient(colors: [Theme.panelBackground.opacity(0), Theme.panelBackground], startPoint: .top, endPoint: .bottom)
                     .frame(height: Self.moreRowsFadeHeight)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if moreAccountsBelow {
+                Label("Scroll for more accounts", systemImage: "chevron.down")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .offset(y: 18)
                     .allowsHitTesting(false)
             }
         }
@@ -231,7 +253,11 @@ struct OrbitPanel: View {
     private func accountRow(_ row: AccountRowModel) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             AccountRow(row: row) {
-                Task { await model.switchTo(row.id) }
+                if row.id.rawValue.hasPrefix("codex:") {
+                    switchingCodex = row
+                } else {
+                    Task { await model.switchTo(row.id) }
+                }
             }
             .padding(.top, 15)
             .padding(.bottom, 11)

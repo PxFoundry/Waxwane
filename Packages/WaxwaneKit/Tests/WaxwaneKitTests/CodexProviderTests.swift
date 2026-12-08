@@ -110,7 +110,7 @@ import Testing
 
     @Test func closesClientAfterSuccess() async throws {
         let rpc = FakeCodexRPC()
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let provider = CodexProvider(store: store, connector: { _ in rpc }, rollout: try emptyRollout())
         let accounts = try await provider.accounts(detail: .full)
         #expect(accounts.count == 1)
@@ -120,7 +120,7 @@ import Testing
 
     @Test func closesClientWhenReadThrows() async throws {
         let rpc = FakeCodexRPC(failing: ["account/rateLimits/read"])
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let provider = CodexProvider(store: store, connector: { _ in rpc }, rollout: try emptyRollout())
         let accounts = try await provider.accounts(detail: .full)
         #expect(accounts.count == 1)
@@ -133,7 +133,7 @@ import Testing
     @Test func cancelledConnectionIsRethrown() async throws {
         let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
         let provider = CodexProvider(
-            store: CodexHomeStore(root: try makeRoot()),
+            store: CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain()),
             connector: { _ in throw CancellationError() },
             rollout: rollout)
         await #expect(throws: CancellationError.self) { try await provider.accounts(detail: .full) }
@@ -142,7 +142,7 @@ import Testing
     @Test func cancelledCallIsRethrownAndClosesTheClient() async throws {
         let rpc = CancellingCodexRPC()
         let provider = CodexProvider(
-            store: CodexHomeStore(root: try makeRoot()),
+            store: CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain()),
             connector: { _ in rpc },
             rollout: try emptyRollout())
         await #expect(throws: CancellationError.self) { try await provider.accounts(detail: .full) }
@@ -155,7 +155,7 @@ import Testing
         let connecting = Occurrences()
         let proceed = Occurrences()
         let provider = CodexProvider(
-            store: CodexHomeStore(root: try makeRoot()),
+            store: CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain()),
             connector: { _ in
                 connecting.record()
                 await proceed.wait(for: 1)
@@ -171,7 +171,7 @@ import Testing
     }
 
     @Test func oneHomeFailingKeepsOthers() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let extra = try await store.createPendingHome()
         try await store.commit(extra, displayName: "Side")
         let rpc = FakeCodexRPC()
@@ -194,7 +194,7 @@ import Testing
     @Test func mainFallsBackToRollout() async throws {
         let mtime = Date(timeIntervalSince1970: 1_796_100_000)
         let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: mtime))
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let provider = CodexProvider(store: store, connector: { _ in throw WaxwaneError.timeout }, rollout: rollout)
         let accounts = try await provider.accounts(detail: .full)
         let main = try #require(accounts.first)
@@ -208,7 +208,7 @@ import Testing
     }
 
     @Test func mainWithoutFallbackFails() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let provider = CodexProvider(
             store: store, connector: { _ in throw WaxwaneError.timeout }, rollout: try emptyRollout())
         let accounts = try await provider.accounts(detail: .full)
@@ -216,7 +216,7 @@ import Testing
     }
 
     @Test func backgroundExcludesCreditDetails() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let background = FakeCodexRPC()
         _ = try await CodexProvider(store: store, connector: { _ in background }, rollout: try emptyRollout())
             .accounts(detail: .background)
@@ -235,7 +235,7 @@ import Testing
     }
 
     /// Windows shorter than an hour, or not a whole number of hours, are labelled in minutes.
-    @Test(arguments: [(30, "30m"), (60, "1h"), (90, "90m"), (120, "2h")])
+    @Test(arguments: [(30, "30m"), (60, "1h"), (90, "90m"), (120, "2h"), (1440, "1d"), (43200, "30d"), (2160, "36h")])
     func scopedWindowLabels(minutes: Int, label: String) throws {
         let limits = try decode(CodexRateLimitsRead.self, #"""
             {"rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":\#(minutes),"resetsAt":1796508050}}}
@@ -247,7 +247,7 @@ import Testing
 
     /// Failure messages are readable, not Swift's description of the error.
     @Test func failureMessagesAreReadable() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let extra = try await store.createPendingHome()
         try await store.commit(extra, displayName: "Side")
         let provider = CodexProvider(
@@ -265,7 +265,7 @@ import Testing
     /// Without Codex installed and with no session logs there is nothing to read for Main, so it isn't
     /// shown as a failing account. Extra homes still say why they can't be read.
     @Test func mainIsOmittedWithoutCodexOrSessionLogs() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let missing = CodexProvider(
             store: store, connector: { _ in throw WaxwaneError.executableNotFound("codex") },
             rollout: try emptyRollout())
@@ -282,7 +282,7 @@ import Testing
     @Test func mainUsesSessionLogsWithoutCodex() async throws {
         let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
         let provider = CodexProvider(
-            store: CodexHomeStore(root: try makeRoot()),
+            store: CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain()),
             connector: { _ in throw WaxwaneError.executableNotFound("codex") }, rollout: rollout)
         let accounts = try await provider.accounts(detail: .full)
         #expect(accounts.map(\.status) == [.sessionLog])
@@ -292,7 +292,7 @@ import Testing
     /// extra home signed in to the same account.
     @Test func flagsDuplicateWhileMainIsOnTheSessionLog() async throws {
         let root = try makeRoot()
-        let store = CodexHomeStore(root: root)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
         let extra = try await store.createPendingHome()
         try await store.commit(extra, displayName: "Side", email: "side@example.com")
         let mainRPC = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
@@ -304,7 +304,7 @@ import Testing
         // Next launch: main's app-server read fails and falls back to the session log.
         let rollout = CodexRolloutReader(sessionsDirectory: try sessionsDirectory(mtime: Self.now))
         let provider = CodexProvider(
-            store: CodexHomeStore(root: root),
+            store: CodexHomeStore(root: root, keychain: FakeCodexKeychain()),
             connector: { home in
                 if home == nil { throw WaxwaneError.timeout }
                 return FakeCodexRPC(account: Self.accountJSON("Main@Example.com"))
@@ -319,7 +319,7 @@ import Testing
 
     /// A main home that is read live and signed out clears the remembered email.
     @Test func signedOutMainClearsTheRememberedEmail() async throws {
-        let store = CodexHomeStore(root: try makeRoot())
+        let store = CodexHomeStore(root: try makeRoot(), keychain: FakeCodexKeychain())
         let extra = try await store.createPendingHome()
         try await store.commit(extra, displayName: "Side")
         let signedIn = FakeCodexRPC(account: Self.accountJSON("main@example.com"))

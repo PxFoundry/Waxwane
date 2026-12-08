@@ -9,6 +9,8 @@ struct SettingsView: View {
     var claudeSwap: ClaudeSwapStatusViewModel
     var appUpdate: AppUpdateStatus
 
+    @State private var confirmingRecovery = false
+    @State private var confirmingDiscard = false
     @State private var removing: CodexHome?
     /// The removal alert's title, set when it's presented and kept while it animates away.
     @State private var removingTitle = ""
@@ -49,17 +51,29 @@ struct SettingsView: View {
             removingTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
         ) { home in
-            Button("Remove", role: .destructive) { Task { await model.removeCodex(id: home.id) } }
+            Button("Remove", role: .destructive) { Task { await model.removeCodex(id: home.id, expected: home) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Its private sign-in is deleted from Waxwane.")
+        }
+        .alert("Recover Codex switch?", isPresented: $confirmingRecovery) {
+            Button("Recover") { Task { await model.recoverCodexSwitch() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Quit Codex and close all Codex terminal and editor sessions before recovery. A running session can refresh a login during recovery and sign an account out. Reopen Codex after recovery finishes.")
+        }
+        .alert("Discard recovery data?", isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive) { Task { await model.discardCodexRecovery() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keeps the Codex sign-ins as they are now and deletes Waxwane's copy of the credentials from before the switch. Use this when recovery can't restore the switch. Check both Codex accounts afterwards.")
         }
         .alert(
             "Rename account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
             presenting: renaming
         ) { home in
             TextField("Name", text: $renameText)
-            Button("Rename") { Task { await model.renameCodex(id: home.id, to: renameText) } }
+            Button("Rename") { Task { await model.renameCodex(id: home.id, to: renameText, expected: home) } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -172,6 +186,13 @@ struct SettingsView: View {
 
     private var codexSection: some View {
         Section("Codex accounts") {
+            if model.codexRecoveryNeeded {
+                Text("An interrupted Codex switch needs recovery.").foregroundStyle(Theme.attention)
+                HStack {
+                    Button("Recover switch…") { confirmingRecovery = true }
+                    Button("Discard recovery data…") { confirmingDiscard = true }
+                }
+            }
             let extras = model.codexHomes.filter { !$0.isMain }
             if extras.isEmpty {
                 Text("No extra Codex accounts").foregroundStyle(Theme.textSecondary)

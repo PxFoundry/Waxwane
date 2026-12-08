@@ -7,9 +7,12 @@ import Observation
 public final class OrbitViewModel {
     /// A readable message for the last failed action, cleared when the next action starts.
     public var actionError: String?
+    private var switchingCodex = false
 
     private let coordinator: UsageCoordinator
     private let actions: (any ClaudeAccountActions)?
+    private let codexSwitcher: CodexSwitcher?
+    private let onCodexChanged: @MainActor () async -> Void
     private let autoSwitch: AutoSwitchHost
     private let settings: @MainActor () -> WaxwaneSettings
     private let updateSettings: @MainActor ((inout WaxwaneSettings) -> Void) -> Void
@@ -32,10 +35,14 @@ public final class OrbitViewModel {
         claudeSwapState: @escaping @MainActor () -> ClaudeSwapInstallState?,
         updateAvailable: @escaping @MainActor () -> String?,
         appUpdateBadge: @escaping @MainActor () -> String? = { nil },
+        codexSwitcher: CodexSwitcher? = nil,
+        onCodexChanged: @escaping @MainActor () async -> Void = {},
         now: @escaping () -> Date = Date.init
     ) {
         self.coordinator = coordinator
         self.actions = actions
+        self.codexSwitcher = codexSwitcher
+        self.onCodexChanged = onCodexChanged
         self.autoSwitch = autoSwitch
         self.settings = settings
         self.updateSettings = updateSettings
@@ -125,6 +132,37 @@ public final class OrbitViewModel {
     }
 
     public func switchTo(_ id: AccountID) async {
+        // Routed on the id, not the snapshot, so a Codex account that has since left the snapshot
+        // never reaches the claude-swap path.
+        if id.rawValue.hasPrefix("codex:") {
+            guard !switchingCodex else { return }
+            actionError = nil
+            guard let account = accounts.first(where: { $0.id == id && $0.agent == .codex }) else {
+                actionError = "That Codex account is no longer listed. Refresh and try again."
+                return
+            }
+            guard let switcher = codexSwitcher, account.canSwitch else {
+                actionError = "This Codex account cannot be switched"
+                return
+            }
+            switchingCodex = true
+            defer { switchingCodex = false }
+            do {
+                try await switcher.switchTo(id: String(id.rawValue.dropFirst("codex:".count)))
+                await onCodexChanged()
+                await coordinator.refresh(detail: .full, afterChange: true)
+            } catch let error as CodexSwitcher.DaemonRestartFailed {
+                // The accounts did switch; only the daemon restart failed.
+                actionError = userMessage(for: error)
+                await onCodexChanged()
+                await coordinator.refresh(detail: .full, afterChange: true)
+            } catch {
+                actionError = userMessage(for: error)
+                // A failed switch may leave recovery data; let an open Settings window offer it.
+                await onCodexChanged()
+            }
+            return
+        }
         await perform(on: id) { try await $0.switchTo(number: $1) }
     }
 

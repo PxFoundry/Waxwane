@@ -232,6 +232,22 @@ import Testing
         #expect(row(claude(2)).usageSegments.isEmpty)
     }
 
+    /// A free Codex plan has only a 30-day window; the row shows it in place of 5h and weekly.
+    @Test func rowShowsOtherWindowsWithoutStandardOnes() {
+        var free = codex(.codexMain)
+        free.windows = [UsageWindow(kind: .scoped(name: "30d"), usedPercent: 0, resetsAt: minutes(43200))]
+        #expect(row(free).usageSegments == [UsageSegment(label: "30d", value: "0% used")])
+        #expect(row(free, display: .remaining).usageLine == "30d 100% left")
+        #expect(row(free).resetLine?.hasPrefix("Next reset in ") == true)
+
+        // With standard windows, other windows stay out of the row.
+        let claudeWithModel = claude(2, windows: [
+            UsageWindow(kind: .fiveHour, usedPercent: 16),
+            UsageWindow(kind: .scoped(name: "Opus"), usedPercent: 50),
+        ])
+        #expect(row(claudeWithModel).usageLine == "5h 16% used")
+    }
+
     @Test func rowResetLineSkipsPassedResets() {
         let a = claude(2, windows: [
             UsageWindow(kind: .fiveHour, usedPercent: 80, resetsAt: minutes(-10)),
@@ -241,9 +257,9 @@ import Testing
         #expect(row(a).usageLine == "5h 0% used · Weekly 33% used")
     }
 
-    @Test func codexRowNeverShowsSwitch() {
+    @Test func switchableCodexRowShowsSwitch() {
         #expect(!row(codex(.codexMain)).showsSwitch)
-        #expect(!row(codex(.codex(homeID: "x"), canSwitch: true)).showsSwitch)
+        #expect(row(codex(.codex(homeID: "x"), canSwitch: true)).showsSwitch)
     }
 
     @Test func activeOrUnswitchableClaudeRowHidesSwitch() {

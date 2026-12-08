@@ -107,6 +107,12 @@ public struct Account: Identifiable, Sendable, Codable, Hashable {
         windows.first { $0.kind == kind }
     }
 
+    /// Whether the account has a 5-hour or weekly window. One without either, such as a free Codex
+    /// plan with only a 30-day window, shows its other windows in their place.
+    public var hasStandardWindows: Bool {
+        windows.contains { $0.kind == .fiveHour || $0.kind == .weekly }
+    }
+
     /// Whether the account's numbers come from a live read, rather than a session log or a failed read.
     public var isLiveReading: Bool {
         switch status {

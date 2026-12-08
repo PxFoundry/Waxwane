@@ -27,7 +27,7 @@ import Testing
         rpc: FakeCodexRPC,
         main: FakeCodexRPC = FakeCodexRPC(account: CodexEnrollerTests.accountJSON("main@example.com"))
     ) -> (CodexEnroller, CodexHomeStore, FakeRunner) {
-        let store = CodexHomeStore(root: root)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
         let runner = FakeRunner { _ in ProcessResult(exitCode: exitCode, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
             store: store, runner: runner, locator: locator, connector: { home in home == nil ? main : rpc })
@@ -82,6 +82,26 @@ import Testing
         #expect(command.environment["CODEX_HOME"] == directory.path(percentEncoded: false))
         #expect(command.environment["PATH"] == "/fake/bin")
         #expect(command.timeout == .seconds(600))
+    }
+
+    @Test func newAccountUsesKeychainWhenMainUsesKeychain() async throws {
+        let mainDirectory = root.appending(path: ".codex")
+        try FileManager.default.createDirectory(at: mainDirectory, withIntermediateDirectories: true)
+        let keychain = FakeCodexKeychain()
+        try keychain.add(service: CodexKeychainAddress.service,
+                         account: CodexKeychainAddress.account(for: mainDirectory), data: Data("login".utf8))
+        let store = CodexHomeStore(root: root.appending(path: "waxwane"), keychain: keychain)
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
+        let locator = FakeLocator(childEnvironment: ["PATH": "/fake/bin", "HOME": root.path])
+        let main = FakeCodexRPC(account: Self.accountJSON("main@example.com"))
+        let extra = FakeCodexRPC(account: Self.accountJSON("other@example.com"))
+        let enroller = CodexEnroller(store: store, runner: runner, locator: locator,
+                                     connector: { $0 == nil ? main : extra }, gate: CodexAccessGate())
+        _ = try await enroller.enroll(displayName: nil, knownEmails: [])
+        let home = try #require(await store.homes().last)
+        let directory = try #require(await store.directory(for: home))
+        let configuration = try String(contentsOf: directory.appending(path: "config.toml"), encoding: .utf8)
+        #expect(configuration == "cli_auth_credentials_store = \"keyring\"\n")
     }
 
     @Test func missingCodexFailsBeforeCreatingHome() async throws {
@@ -175,7 +195,7 @@ import Testing
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, _, _) = makeEnroller(root: root, rpc: rpc)
         _ = try await enroller.enroll(displayName: nil, knownEmails: [])
-        #expect(await CodexHomeStore(root: root).extraEmails() == ["new@example.com"])
+        #expect(await CodexHomeStore(root: root, keychain: FakeCodexKeychain()).extraEmails() == ["new@example.com"])
     }
 
     /// With no name given, the spec §8.4 default applies: workspace name, else the email name.
@@ -191,7 +211,7 @@ import Testing
 
     /// A connection to the new home that can't be opened fails the enrolment and removes the home.
     @Test func connectorFailureCleansUp() async throws {
-        let store = CodexHomeStore(root: root)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
         let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
             store: store, runner: runner, locator: FakeLocator(),

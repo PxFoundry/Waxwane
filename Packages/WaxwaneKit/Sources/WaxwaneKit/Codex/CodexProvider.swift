@@ -10,11 +10,13 @@ public struct CodexProvider: UsageProvider {
     private let store: CodexHomeStore
     private let connector: CodexConnector
     private let rollout: CodexRolloutReader
+    private let gate: CodexAccessGate?
 
-    public init(store: CodexHomeStore, connector: @escaping CodexConnector, rollout: CodexRolloutReader) {
+    public init(store: CodexHomeStore, connector: @escaping CodexConnector, rollout: CodexRolloutReader, gate: CodexAccessGate? = nil) {
         self.store = store
         self.connector = connector
         self.rollout = rollout
+        self.gate = gate
     }
 
     private enum Outcome: Sendable {
@@ -29,7 +31,21 @@ public struct CodexProvider: UsageProvider {
     /// - Throws: `CancellationError` when the task is cancelled; a cancelled read says nothing about
     ///   Codex, so it isn't reported as a failure.
     public func accounts(detail: FetchDetail) async throws -> [Account] {
-        let homes = await store.homes()
+        try await gate?.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.requireNoPendingSwitch()
+            let result = try await readAccounts(detail: detail)
+            await gate?.release()
+            return result
+        } catch {
+            await gate?.release()
+            throw error
+        }
+    }
+
+    private func readAccounts(detail: FetchDetail) async throws -> [Account] {
+        var homes = await store.homes()
         var outcomes = [Outcome?](repeating: nil, count: homes.count)
         try await withThrowingTaskGroup(of: (Int, Outcome).self) { group in
             for (index, home) in homes.enumerated() {
@@ -48,6 +64,13 @@ public struct CodexProvider: UsageProvider {
             await store.rememberMainEmail(mainEmail)
         } else {
             mainEmail = await store.rememberedMainEmail()
+        }
+        // A switch uses the stored emails, so keep the extras' up to date from live reads.
+        for (index, home) in homes.enumerated() where !home.isMain {
+            if case .read(let account, _, _)? = outcomes[index], let email = account?.email {
+                await store.rememberExtraEmail(id: home.id, email: email)
+                homes[index].email = email
+            }
         }
         return zip(homes, outcomes).compactMap { home, outcome in
             switch outcome {
@@ -99,7 +122,8 @@ public struct CodexProvider: UsageProvider {
             displayName: displayName(home: home, account: account),
             email: email,
             isActive: home.isMain,
-            canSwitch: false,
+            canSwitch: !home.isMain && UUID(uuidString: home.id) != nil && email != nil && home.email != nil
+                && !isDuplicate,
             status: isDuplicate ? .duplicateOfMain : .ok,
             windows: [limits?.rateLimits.primary, limits?.rateLimits.secondary].compactMap { $0.map(window) },
             resetCredits: credits,
@@ -158,6 +182,7 @@ public struct CodexProvider: UsageProvider {
             switch window.windowDurationMins {
             case 300?: .fiveHour
             case 10080?: .weekly
+            case let minutes? where minutes >= 1440 && minutes % 1440 == 0: .scoped(name: "\(minutes / 1440)d")
             case let minutes? where minutes >= 60 && minutes % 60 == 0: .scoped(name: "\(minutes / 60)h")
             case let minutes?: .scoped(name: "\(minutes)m")
             case nil: .scoped(name: "?")

@@ -21,8 +21,14 @@ public protocol ProcessInspecting: Sendable {
     func signal(_ pid: pid_t, _ signal: Int32)
 }
 
+/// Lists the running processes, in addition to inspecting them.
+public protocol ProcessListing: ProcessInspecting {
+    /// The ids of every running process this user can see.
+    func allProcesses() -> [pid_t]
+}
+
 /// Inspects processes with `sysctl`.
-public struct SystemProcessInspector: ProcessInspecting {
+public struct SystemProcessInspector: ProcessListing {
     public init() {}
 
     public func isAlive(_ pid: pid_t) -> Bool {
@@ -72,6 +78,16 @@ public struct SystemProcessInspector: ProcessInspecting {
         // A pid with no process gives success with nothing copied.
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
         return info
+    }
+
+    public func allProcesses() -> [pid_t] {
+        // Room for processes started between the two calls.
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let filled = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        guard filled > 0 else { return [] }
+        return Array(pids.prefix(Int(filled))).filter { $0 > 0 }
     }
 
     public func signal(_ pid: pid_t, _ signal: Int32) {

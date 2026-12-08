@@ -13,6 +13,7 @@ final class ScriptedProcess: SpawnedProcess {
     private let exited: AsyncStream<Never>
     private let exit: AsyncStream<Never>.Continuation
     private let answersInitialize: Bool
+    private let finishOnTerminate: Bool
     private let respond: @Sendable (_ method: String, _ id: Int) -> [String]
     private let state = Mutex(State())
 
@@ -24,11 +25,13 @@ final class ScriptedProcess: SpawnedProcess {
 
     init(
         answersInitialize: Bool = true,
+        finishOnTerminate: Bool = true,
         respond: @escaping @Sendable (_ method: String, _ id: Int) -> [String] = { _, _ in [] }
     ) {
         (stdoutLines, output) = AsyncStream.makeStream(of: String.self)
         (exited, exit) = AsyncStream.makeStream(of: Never.self)
         self.answersInitialize = answersInitialize
+        self.finishOnTerminate = finishOnTerminate
         self.respond = respond
     }
 
@@ -70,7 +73,7 @@ final class ScriptedProcess: SpawnedProcess {
 
     func terminate() {
         state.withLock { $0.terminated = true }
-        simulateExit()
+        if finishOnTerminate { simulateExit() }
     }
 
     /// Ends stdout as if the child had exited on its own.

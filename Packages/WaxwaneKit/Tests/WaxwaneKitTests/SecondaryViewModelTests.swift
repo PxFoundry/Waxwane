@@ -237,7 +237,7 @@ private final class GatedHTTP: HTTPFetching {
         let loginItem = SecondaryLoginItem(
             fails: loginFails, enabled: loginEnabled ?? initial.startAtLogin, available: loginAvailable,
             awaitingApproval: loginAwaitingApproval, approvalOnRegister: approvalOnRegister)
-        let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent())
+        let codexStore = CodexHomeStore(root: tempURL("codex").deletingLastPathComponent(), keychain: FakeCodexKeychain())
         let model = SettingsViewModel(
             store: store, initial: initial, actions: actions ? claude : nil, autoSwitch: autoSwitch,
             coordinator: coordinator, codexStore: codexStore, loginItem: loginItem)
@@ -591,7 +591,7 @@ private final class GatedHTTP: HTTPFetching {
             account: #"{"account":{"email":"main@example.com","planType":"plus","type":"chatgpt","workspaceName":null}}"#)
         let runner = FakeRunner { _ in ProcessResult(exitCode: loginExit, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
-            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent()),
+            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent(), keychain: FakeCodexKeychain()),
             runner: runner, locator: FakeLocator(), connector: { home in home == nil ? main : rpc })
         let model = AddAccountViewModel(
             actions: actions ? claude : nil, enroller: enroller, coordinator: coordinator)
@@ -606,7 +606,7 @@ private final class GatedHTTP: HTTPFetching {
         let coordinator = UsageCoordinator(
             providers: [provider], cache: FakeSnapshotCache(), now: { ManualClock().now() })
         let enroller = CodexEnroller(
-            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent()),
+            store: CodexHomeStore(root: tempURL("codex").deletingLastPathComponent(), keychain: FakeCodexKeychain()),
             runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) },
             locator: FakeLocator(), connector: { _ in FakeCodexRPC(account: "{}") })
         let model = AddAccountViewModel(actions: SecondaryClaudeActions(), enroller: enroller, coordinator: coordinator)
@@ -764,7 +764,7 @@ private final class GatedHTTP: HTTPFetching {
         let coordinator = UsageCoordinator(providers: [provider], cache: FakeSnapshotCache())
         let runner = HangingLoginRunner()
         let enroller = CodexEnroller(
-            store: CodexHomeStore(root: root), runner: runner, locator: FakeLocator(),
+            store: CodexHomeStore(root: root, keychain: FakeCodexKeychain()), runner: runner, locator: FakeLocator(),
             connector: { _ in FakeCodexRPC() })
         let model = AddAccountViewModel(actions: nil, enroller: enroller, coordinator: coordinator)
         #expect(!model.canCancelSignIn)

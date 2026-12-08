@@ -284,9 +284,16 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
     @Test func nonClaudeAccountIsRejected() async {
         let h = await makeHarness()
         await h.model.switchTo(.codexMain)
-        #expect(h.model.actionError == "That account isn't managed by claude-swap")
+        #expect(h.model.actionError == "This Codex account cannot be switched")
         await h.model.remove(AccountID.claude(number: 9, email: "gone@example.com"))
         #expect(h.model.actionError == "That account isn't managed by claude-swap")
+        #expect(actionEvents(h).isEmpty)
+    }
+
+    @Test func codexAccountThatLeftTheSnapshotGetsACodexMessage() async {
+        let h = await makeHarness()
+        await h.model.switchTo(.codex(homeID: UUID().uuidString))
+        #expect(h.model.actionError == "That Codex account is no longer listed. Refresh and try again.")
         #expect(actionEvents(h).isEmpty)
     }
 

@@ -26,6 +26,26 @@ import Testing
                                  attention: attention, now: now)
     }
 
+    /// A free Codex plan reports only a 30-day window; it's shown rather than nothing.
+    func freeCodex(used: Double = 12) -> Account {
+        Account(id: .codexMain, agent: .codex, displayName: "Codex",
+                windows: [UsageWindow(kind: .scoped(name: "30d"), usedPercent: used)])
+    }
+
+    @Test func perAgentShowsAFreeCodexPlansOnlyWindow() {
+        let p = make([claude(), freeCodex()], mode: .perAgent)
+        #expect(p.text == "\(Agent.claudeCode.glyph) 38% · 62%   \(Agent.codex.glyph) 12%")
+        #expect(p.glyphFraction == 0.38)
+        #expect(make([claude(), freeCodex()], mode: .perAgent, numbers: .fiveHour).text.hasSuffix("\(Agent.codex.glyph) 12%"))
+    }
+
+    @Test func activeModeFallsBackToAFreeCodexPlansWindow() {
+        let p = make([freeCodex()])
+        #expect(p.text == "12% 30d used")
+        #expect(p.glyphFraction == 0.12)
+        #expect(make([freeCodex()], display: .remaining).text == "88% 30d left")
+    }
+
     @Test func modeABoth() {
         let p = make([claude(), codex()])
         #expect(p.text == "38% used · 62% weekly")

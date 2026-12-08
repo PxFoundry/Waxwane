@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import WaxwaneKit
 
@@ -61,6 +62,21 @@ import Testing
         let command = try #require(spawner.commands.first)
         #expect(command.executable == Self.codex)
         #expect(command.arguments == ["app-server"])
+    }
+
+    @Test func closeWaitsForProcessExit() async throws {
+        let process = ScriptedProcess(finishOnTerminate: false)
+        let (client, _) = try await connect(process)
+        let finished = Mutex(false)
+        let task = Task {
+            await client.close()
+            finished.withLock { $0 = true }
+        }
+        #expect(await waitUntil { process.terminated })
+        #expect(!finished.withLock { $0 })
+        process.simulateExit()
+        await task.value
+        #expect(finished.withLock { $0 })
     }
 
     @Test func setsCodexHomeOnlyWhenGiven() async throws {
