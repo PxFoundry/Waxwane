@@ -71,6 +71,13 @@ public actor CodexHomeStore {
         [CodexHome(id: "main", displayName: mainName, isMain: true, email: mainEmail)] + extras
     }
 
+    /// A new private home should use Keychain when the active home has no file-backed credentials.
+    public func mainUsesKeychainOnly(directory: URL) throws -> Bool {
+        guard !FileManager.default.fileExists(atPath: directory.appending(path: "auth.json").path) else { return false }
+        return try keychain.read(service: CodexKeychainAddress.service,
+                                 account: CodexKeychainAddress.account(for: directory)) != nil
+    }
+
     /// Do not start Codex while an interrupted credential exchange requires recovery.
     public func requireNoPendingSwitch() throws {
         if try !pendingSwitchDirectories().isEmpty {

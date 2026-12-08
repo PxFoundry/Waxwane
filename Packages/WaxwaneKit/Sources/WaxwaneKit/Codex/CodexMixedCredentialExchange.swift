@@ -41,7 +41,7 @@ struct CodexMixedCredentialExchange {
         guard let activeValue = active.value, let savedValue = saved.value else {
             throw CodexCredentialExchange.ExchangeError.unsupportedCredentials
         }
-        guard try files.accountID(activeValue) != files.accountID(savedValue) else {
+        guard try files.refreshToken(activeValue) != files.refreshToken(savedValue) else {
             throw CodexCredentialExchange.ExchangeError.sameCredentials
         }
         guard try files.email(activeValue)?.lowercased() == expectedActiveEmail.lowercased(),

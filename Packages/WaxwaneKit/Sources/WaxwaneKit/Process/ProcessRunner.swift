@@ -4,9 +4,8 @@ import Synchronization
 /// Runs and spawns child processes with Foundation's `Process`.
 ///
 /// `Process` starts each child as the leader of a new process group. `run()` relies on that: a timeout
-/// or cancellation signals the whole group, so grandchildren stop too. `terminate()` on a spawned
-/// process stops the child the way `Process.terminate()` does, or, once the child itself has exited,
-/// signals the group it led.
+/// or cancellation signals the whole group, so grandchildren stop too. A spawned process can opt in
+/// to group termination; otherwise `terminate()` stops its child or the group after the child exits.
 public struct ProcessRunner: ProcessRunning, ProcessSpawning {
     /// After the deadline, how long output may keep arriving from a child that has already exited.
     /// Output held open longer than this belongs to a grandchild, and the run times out.
@@ -213,7 +212,7 @@ private final class LineProcess: SpawnedProcess {
         let stdoutPipe = Pipe()
         // stderr is discarded so a chatty child can't block on a full, unread pipe.
         let child = Child(
-            command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice, stopsProcessGroup: false,
+            command, stdin: stdinPipe, stdout: stdoutPipe, stderr: FileHandle.nullDevice, stopsProcessGroup: command.stopsProcessGroup,
             signals: signals)
         try child.launch()
         // Nothing from here on throws, so a launched child always has an owner to stop it.
@@ -248,6 +247,10 @@ private final class LineProcess: SpawnedProcess {
 
     func waitForExit() async -> Int32 {
         await child.waitForExit()
+    }
+
+    func waitForShutdown() async {
+        await child.waitForShutdown()
     }
 
     /// Reads as data arrives, without holding a thread, and yields each complete line. Once nobody is
@@ -365,6 +368,19 @@ private final class Child: @unchecked Sendable {
         guard hasExited else { return }
         group.withLock { group in
             if let id = group, killpg(id, 0) == -1, errno == ESRCH { group = nil }
+        }
+    }
+
+    func waitForShutdown() async {
+        _ = await waitForExit()
+        guard stopsProcessGroup else { return }
+        while true {
+            forgetGroupIfEmpty()
+            if group.withLock({ $0 }) == nil { return }
+            // Shutdown must finish even if the caller's task has been cancelled.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { continuation.resume() }
+            }
         }
     }
 

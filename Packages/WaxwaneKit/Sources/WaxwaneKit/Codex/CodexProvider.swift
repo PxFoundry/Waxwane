@@ -31,7 +31,7 @@ public struct CodexProvider: UsageProvider {
     /// - Throws: `CancellationError` when the task is cancelled; a cancelled read says nothing about
     ///   Codex, so it isn't reported as a failure.
     public func accounts(detail: FetchDetail) async throws -> [Account] {
-        await gate?.acquire()
+        try await gate?.acquire()
         do {
             try Task.checkCancellation()
             try await store.requireNoPendingSwitch()

@@ -54,7 +54,7 @@ public actor CodexAppServerClient: CodexRPC {
             environment["CODEX_HOME"] = codexHome.path(percentEncoded: false)
         }
         let process = try spawner.spawn(
-            Command(executable: codex, arguments: ["app-server"], environment: environment))
+            Command(executable: codex, arguments: ["app-server"], environment: environment, stopsProcessGroup: true))
         let client = CodexAppServerClient(process: process, timeout: timeout)
         await client.startReading()
         do {
@@ -89,8 +89,9 @@ public actor CodexAppServerClient: CodexRPC {
         }
     }
 
-    public func close() {
+    public func close() async {
         shutDown(failingWith: Self.exitedError)
+        await process.waitForShutdown()
     }
 
     // MARK: Private

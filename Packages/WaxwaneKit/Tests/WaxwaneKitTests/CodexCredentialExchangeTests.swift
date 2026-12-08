@@ -7,7 +7,7 @@ import Testing
     private let temporary = TemporaryDirectories("waxwane-exchange")
 
     private func credentials(_ account: String) -> Data {
-        Data("{\"tokens\":{\"account_id\":\"\(account)\",\"refresh_token\":\"secret\"}}".utf8)
+        Data("{\"tokens\":{\"account_id\":\"\(account)\",\"refresh_token\":\"secret-\(account)\"}}".utf8)
     }
 
     @Test func exchangesCredentialsAndMetadataWithPrivatePermissions() throws {
@@ -38,7 +38,7 @@ import Testing
         let metadata = root.appending(path: "accounts"), journal = root.appending(path: "journal")
         let first = credentials("same")
         try first.write(to: active)
-        try Data("{\"tokens\":{\"account_id\":\"same\",\"refresh_token\":\"different\"}}".utf8).write(to: saved)
+        try Data("{\"tokens\":{\"account_id\":\"different\",\"refresh_token\":\"secret-same\"}}".utf8).write(to: saved)
         try Data("before".utf8).write(to: metadata)
         let exchange = CodexCredentialExchange(active: active, saved: saved, journal: journal, metadata: metadata)
         #expect(throws: CodexCredentialExchange.ExchangeError.self) {
@@ -174,6 +174,28 @@ import Testing
 
 @Suite struct CodexSwitchSafetyTests {
     private let temporary = TemporaryDirectories("waxwane-switch-safety")
+
+    @Test func supportsProfileEmailAndSharedOrMissingWorkspaceID() throws {
+        let root = try temporary.make()
+        let files = CodexCredentialExchange(active: root.appending(path: "active"), saved: root.appending(path: "saved"),
+                                            journal: root.appending(path: "journal"), metadata: root.appending(path: "metadata"))
+        func auth(_ email: String, token: String, workspace: String?) throws -> Data {
+            let claims = try JSONEncoder().encode(["https://api.openai.com/profile": ["email": email]]).base64EncodedString()
+            var tokens = ["refresh_token": token, "id_token": "x.\(claims).x"]
+            tokens["account_id"] = workspace
+            return try JSONEncoder().encode(["tokens": tokens])
+        }
+        let first = try auth("first@example.com", token: "first", workspace: "shared")
+        let second = try auth("second@example.com", token: "second", workspace: "shared")
+        #expect(try files.email(first) == "first@example.com")
+        try first.write(to: files.active)
+        try second.write(to: files.saved)
+        try Data("before".utf8).write(to: files.metadata)
+        try files.exchange(updatedMetadata: Data("after".utf8), expectedActiveEmail: "first@example.com",
+                           expectedSavedEmail: "second@example.com")
+        #expect(try Data(contentsOf: files.active) == second)
+        #expect(try files.refreshToken(auth("none@example.com", token: "third", workspace: nil)) == "third")
+    }
 
     @Test func changedCredentialsAreNotOverwrittenDuringRecovery() throws {
         let root = try temporary.make()

@@ -102,6 +102,19 @@ import Testing
         #expect(observed.0 == observed.1)
     }
 
+    @Test func spawnedGroupShutdownWaitsForGrandchild() async throws {
+        var command = sh("(trap '' TERM; exec sleep 30) & echo $!; wait")
+        command.stopsProcessGroup = true
+        let process = try ProcessRunner().spawn(command)
+        var lines = process.stdoutLines.makeAsyncIterator()
+        let line = try #require(await lines.next())
+        let grandchild = try #require(pid_t(line))
+        defer { cleanUp(grandchild) }
+        process.terminate()
+        await process.waitForShutdown()
+        #expect(!isAlive(grandchild))
+    }
+
     /// The child exits at once, leaving a grandchild holding its output open; the timeout stops the grandchild.
     @Test func runTimeoutStopsGrandchildrenHoldingTheOutput() async throws {
         let directory = try temporaryDirectory()

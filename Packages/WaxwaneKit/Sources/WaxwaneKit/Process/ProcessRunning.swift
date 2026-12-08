@@ -11,19 +11,23 @@ public struct Command: Sendable, Equatable {
     public var stdin: Data?
     /// Applies to `ProcessRunning.run`; a spawned process runs until it exits or is terminated.
     public var timeout: Duration
+    /// Terminate and wait for the whole process group when a spawned process is closed.
+    public var stopsProcessGroup: Bool
 
     public init(
         executable: URL,
         arguments: [String] = [],
         environment: [String: String],
         stdin: Data? = nil,
-        timeout: Duration = .seconds(30)
+        timeout: Duration = .seconds(30),
+        stopsProcessGroup: Bool = false
     ) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.stdin = stdin
         self.timeout = timeout
+        self.stopsProcessGroup = stopsProcessGroup
     }
 }
 
@@ -77,6 +81,11 @@ public protocol SpawnedProcess: Sendable {
     func writeLine(_ line: String) throws
     func terminate()
     func waitForExit() async -> Int32
+    func waitForShutdown() async
+}
+
+extension SpawnedProcess {
+    public func waitForShutdown() async { _ = await waitForExit() }
 }
 
 public protocol ProcessSpawning: Sendable {

@@ -15,7 +15,7 @@ public struct CodexSwitcher: Sendable {
     }
 
     public func switchTo(id: String) async throws {
-        await gate.acquire()
+        try await gate.acquire()
         do {
             try Task.checkCancellation()
             try await store.requireNoPendingSwitch()
@@ -58,7 +58,7 @@ public struct CodexSwitcher: Sendable {
     }
 
     public func recover() async throws {
-        await gate.acquire()
+        try await gate.acquire()
         do {
             try await store.recoverPendingSwitches(mainDirectory: mainDirectory)
             await gate.release()
@@ -69,7 +69,7 @@ public struct CodexSwitcher: Sendable {
     }
 
     public func remove(id: String, expected: CodexHome?) async throws {
-        await gate.acquire()
+        try await gate.acquire()
         do {
             try Task.checkCancellation()
             try await store.remove(id: id, expected: expected)
@@ -81,7 +81,7 @@ public struct CodexSwitcher: Sendable {
     }
 
     public func rename(id: String, to name: String?, expected: CodexHome?) async throws {
-        await gate.acquire()
+        try await gate.acquire()
         do {
             try Task.checkCancellation()
             try await store.rename(id: id, to: name, expected: expected)

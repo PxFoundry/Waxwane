@@ -47,7 +47,7 @@ struct CodexCredentialExchange {
                              metadata: try Data(contentsOf: metadata), updatedMetadata: updatedMetadata)
         guard before.active != before.saved else { throw ExchangeError.sameCredentials }
         // Refuse unsupported, corrupt, or API-key auth files instead of replacing them blindly.
-        guard try accountID(before.active) != accountID(before.saved) else { throw ExchangeError.sameCredentials }
+        guard try refreshToken(before.active) != refreshToken(before.saved) else { throw ExchangeError.sameCredentials }
         if let expectedActiveEmail, try email(before.active)?.lowercased() != expectedActiveEmail.lowercased() {
             throw ExchangeError.identityMismatch
         }
@@ -75,14 +75,13 @@ struct CodexCredentialExchange {
 
     func finish() throws { try FileManager.default.removeItem(at: journal) }
 
-    func accountID(_ data: Data) throws -> String {
+    func refreshToken(_ data: Data) throws -> String {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = json["tokens"] as? [String: Any],
-              let refresh = tokens["refresh_token"] as? String, !refresh.isEmpty,
-              let account = tokens["account_id"] as? String, !account.isEmpty else {
+              let refresh = tokens["refresh_token"] as? String, !refresh.isEmpty else {
             throw ExchangeError.unsupportedCredentials
         }
-        return account
+        return refresh
     }
 
     func email(_ data: Data) throws -> String? {
@@ -94,7 +93,7 @@ struct CodexCredentialExchange {
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
         guard let decoded = Data(base64Encoded: payload),
               let claims = try JSONSerialization.jsonObject(with: decoded) as? [String: Any] else { return nil }
-        return claims["email"] as? String
+        return (claims["email"] as? String) ?? ((claims["https://api.openai.com/profile"] as? [String: Any])?["email"] as? String)
     }
 
     func write(_ data: Data, to url: URL) throws {
