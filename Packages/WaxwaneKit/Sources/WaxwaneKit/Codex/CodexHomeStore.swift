@@ -21,9 +21,8 @@ public struct CodexHome: Codable, Sendable, Hashable, Identifiable {
 
 /// Keeps the list of extra Codex homes, and the private directories they live in, under `root`.
 ///
-/// Only the list is stored, with the main account's email from its last live read, plus a journal of
-/// homes whose sign-in hasn't finished; Waxwane never opens anything Codex writes into a home,
-/// credentials included.
+/// Stores account metadata and pending sign-ins. A manual switch exchanges Codex credentials
+/// with the active Codex home and journals the exchange for recovery.
 public actor CodexHomeStore {
     private static let listName = "codex-accounts.json"
     /// The ids of homes created by `createPendingHome()` and not yet committed or discarded. Only
@@ -33,9 +32,11 @@ public actor CodexHomeStore {
     private static let setAsidePrefix = "codex-accounts.json.corrupt-"
 
     private let root: URL
+    private let keychain: any CodexKeychain
     private var extras: [CodexHome]
     /// The main account's email at its last live read, or nil if it was signed out or never read.
     private var mainEmail: String?
+    private var mainName: String?
     /// False when the list file existed at launch but couldn't be read; then every home would look
     /// uncommitted.
     private let listIsReadable: Bool
@@ -49,19 +50,111 @@ public actor CodexHomeStore {
     private var homesDirectory: URL { root.appending(path: "codex-homes") }
 
     public init(root: URL) {
+        self.init(root: root, keychain: SystemCodexKeychain())
+    }
+
+    init(root: URL, keychain: any CodexKeychain) {
         self.root = root
+        self.keychain = keychain
         let file = root.appending(path: Self.listName)
         let data = try? Data(contentsOf: file)
         let stored = data.flatMap { try? JSONDecoder().decode([CodexHome].self, from: $0) }
         extras = (stored ?? []).filter { !$0.isMain }
         mainEmail = stored?.first { $0.isMain }?.email
+        mainName = stored?.first { $0.isMain }?.displayName
         listIsReadable = stored != nil || !FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
         listNeedsSettingAside = !listIsReadable
     }
 
     /// The main home first, then the extras in the order they were added.
     public func homes() -> [CodexHome] {
-        [.main] + extras
+        [CodexHome(id: "main", displayName: mainName, isMain: true, email: mainEmail)] + extras
+    }
+
+    /// Do not start Codex while an interrupted credential exchange requires recovery.
+    public func requireNoPendingSwitch() throws {
+        if try !pendingSwitchDirectories().isEmpty {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "An interrupted account switch needs recovery in Settings.")
+        }
+    }
+
+    public func hasPendingSwitch() -> Bool { (try? !pendingSwitchDirectories().isEmpty) ?? true }
+
+    private func pendingSwitchDirectories() throws -> [URL] {
+        guard FileManager.default.fileExists(atPath: homesDirectory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: homesDirectory, includingPropertiesForKeys: nil)
+            .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+            .filter { FileManager.default.fileExists(atPath: $0.appending(path: "switch-journal.json").path) }
+    }
+
+    public func recoverPendingSwitches(mainDirectory: URL) throws {
+        let pending = try pendingSwitchDirectories()
+        guard pending.count <= 1 else {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "Multiple interrupted switches require manual recovery.")
+        }
+        for directory in pending {
+            try validatePrivateDirectory(directory)
+            let journal = directory.appending(path: "switch-journal.json")
+            guard FileManager.default.fileExists(atPath: journal.path) else { continue }
+            let locks = try CodexAuthLocks(homes: [mainDirectory, directory])
+            defer { withExtendedLifetime(locks) {} }
+            let files = CodexCredentialExchange(active: mainDirectory.appending(path: "auth.json"),
+                saved: directory.appending(path: "auth.json"), journal: journal, metadata: listFile)
+            try CodexMixedCredentialExchange(files: files, keychain: keychain).recover()
+        }
+        let stored = try JSONDecoder().decode([CodexHome].self, from: Data(contentsOf: listFile))
+        extras = stored.filter { !$0.isMain }
+        mainEmail = stored.first { $0.isMain }?.email
+        mainName = stored.first { $0.isMain }?.displayName
+    }
+
+    /// Exchange credentials and the corresponding account metadata under the access gate.
+    public func switchAccount(id: String, mainDirectory: URL, deferCommit: Bool = false) throws {
+        guard listIsReadable, UUID(uuidString: id) != nil,
+              let index = extras.firstIndex(where: { $0.id == id }),
+              let oldEmail = mainEmail, let newEmail = extras[index].email else {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "Refresh both accounts before switching.")
+        }
+        try requireNoPendingSwitch()
+        guard oldEmail.lowercased() != newEmail.lowercased() else {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "The selected account is already active.")
+        }
+        var updated = extras
+        let selected = updated[index]
+        try validatePrivateDirectory(directory(ofExtra: selected))
+        updated[index].email = oldEmail
+        updated[index].displayName = mainName ?? String(oldEmail.prefix { $0 != "@" })
+        let main = CodexHome(id: "main", displayName: selected.displayName, isMain: true, email: newEmail)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let locks = try CodexAuthLocks(homes: [mainDirectory, directory(ofExtra: selected)])
+        defer { withExtendedLifetime(locks) {} }
+        let exchange = CodexCredentialExchange(
+            active: mainDirectory.appending(path: "auth.json"),
+            saved: directory(ofExtra: selected).appending(path: "auth.json"),
+            journal: directory(ofExtra: selected).appending(path: "switch-journal.json"), metadata: listFile)
+        try CodexMixedCredentialExchange(files: exchange, keychain: keychain)
+            .exchange(updatedMetadata: encoder.encode([main] + updated),
+                      expectedActiveEmail: oldEmail, expectedSavedEmail: newEmail, deferCommit: deferCommit)
+        extras = updated
+        mainEmail = newEmail
+        mainName = selected.displayName
+    }
+
+    public func finishSwitch(id: String, mainDirectory: URL) throws {
+        guard let selected = extras.first(where: { $0.id == id }), let activeEmail = mainEmail,
+              let savedEmail = selected.email, UUID(uuidString: id) != nil else {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "The switched accounts changed before verification.")
+        }
+        let directory = directory(ofExtra: selected)
+        try validatePrivateDirectory(directory)
+        let locks = try CodexAuthLocks(homes: [mainDirectory, directory])
+        defer { withExtendedLifetime(locks) {} }
+        let files = CodexCredentialExchange(active: mainDirectory.appending(path: "auth.json"),
+            saved: directory.appending(path: "auth.json"), journal: directory.appending(path: "switch-journal.json"), metadata: listFile)
+        let exchange = CodexMixedCredentialExchange(files: files, keychain: keychain)
+        try exchange.verifyIdentities(active: activeEmail, saved: savedEmail)
+        try exchange.finish()
     }
 
     /// The home's directory, or nil for the main home (Codex's default `~/.codex`).
@@ -108,7 +201,9 @@ public actor CodexHomeStore {
     /// fails isn't retried on later reads. Either way the email is kept in memory and saved with the
     /// next change to the list.
     public func rememberMainEmail(_ email: String?) {
+        guard (try? requireNoPendingSwitch()) != nil else { return }
         guard email != mainEmail else { return }
+        mainName = nil
         mainEmail = email
         guard !listNeedsSettingAside else { return }
         try? save(extras)
@@ -123,6 +218,7 @@ public actor CodexHomeStore {
     /// the list then can't be saved, the home is unlisted and unjournalled, and is never deleted
     /// unless discarded.
     public func commit(_ home: CodexHome, displayName: String?, email: String? = nil) throws {
+        try requireNoPendingSwitch()
         try updateJournal { $0.remove(home.id) }
         var committed = home
         committed.displayName = displayName
@@ -147,9 +243,19 @@ public actor CodexHomeStore {
     /// the list is saved, then the directory deleted. A crash before the save leaves the home listed
     /// (the sweep keeps it and prunes the id); a crash after it, or a directory that can't be
     /// deleted, leaves it unlisted and journalled for the launch sweep.
-    public func remove(id: String) throws {
+    public func remove(id: String, expected: CodexHome? = nil) throws {
+        try requireNoPendingSwitch()
+        if let expected, extras.first(where: { $0.id == id }) != expected {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "The account changed. Review it before removing it.")
+        }
         guard extras.contains(where: { $0.id == id }) else { return }
         let hasDirectory = UUID(uuidString: id) != nil
+        if hasDirectory {
+            let directory = homesDirectory.appending(path: id)
+            if (try? FileManager.default.attributesOfItem(atPath: directory.path)) != nil {
+                try validatePrivateDirectory(directory)
+            }
+        }
         if hasDirectory { try updateJournal { $0.insert(id) } }
         do {
             try save(extras.filter { $0.id != id })
@@ -181,22 +287,27 @@ public actor CodexHomeStore {
     /// and nothing is swept when the list file couldn't be read at launch.
     @discardableResult
     public func sweepUncommittedHomes() throws -> [String] {
+        try requireNoPendingSwitch()
         guard listIsReadable else { return [] }
         let stale = readJournal().subtracting(pendingIDs)
         guard !stale.isEmpty else { return [] }
         var deleted: [String] = []
         for id in stale.sorted() where isUnlistedHomeID(id) {
             let directory = homesDirectory.appending(path: id)
-            guard FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else { continue }
+            let existed = FileManager.default.fileExists(atPath: directory.path(percentEncoded: false))
             try removeDirectory(id: id)
-            deleted.append(id)
+            if existed { deleted.append(id) }
         }
         // Listed ids (committed homes) and ids with no directory are pruned too; neither is swept.
         try updateJournal { $0.subtract(stale) }
         return deleted
     }
 
-    public func rename(id: String, to name: String?) throws {
+    public func rename(id: String, to name: String?, expected: CodexHome? = nil) throws {
+        try requireNoPendingSwitch()
+        if let expected, extras.first(where: { $0.id == id }) != expected {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "The account changed. Review it before renaming it.")
+        }
         guard let index = extras.firstIndex(where: { $0.id == id }) else { return }
         var updated = extras
         updated[index].displayName = name
@@ -228,8 +339,21 @@ public actor CodexHomeStore {
 
     private func removeDirectory(id: String) throws {
         let directory = homesDirectory.appending(path: id)
+        if (try? FileManager.default.attributesOfItem(atPath: directory.path)) != nil {
+            try validatePrivateDirectory(directory)
+        }
+        try keychain.delete(service: CodexKeychainAddress.service, account: CodexKeychainAddress.account(for: directory))
         if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
             try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    private func validatePrivateDirectory(_ directory: URL) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory,
+              directory.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL
+                == homesDirectory.resolvingSymlinksInPath().standardizedFileURL else {
+            throw WaxwaneError.commandFailed(command: "Codex", message: "The saved Codex home is not a private directory.")
         }
     }
 
@@ -238,7 +362,7 @@ public actor CodexHomeStore {
         try setAsideUnreadableList()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let main = mainEmail.map { [CodexHome(id: CodexHome.main.id, displayName: nil, isMain: true, email: $0)] }
+        let main = mainEmail.map { [CodexHome(id: CodexHome.main.id, displayName: mainName, isMain: true, email: $0)] }
         try encoder.encode((main ?? []) + homes).write(to: listFile, options: .atomic)
         extras = homes
     }

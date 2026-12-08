@@ -2,11 +2,11 @@
 
 *AI usage waxes as you work and wanes when the window resets.*
 
-Waxwane is a macOS menu bar app that shows how much of your AI coding limits you've used, across every account you have, in one place. It covers **Claude Code** and **OpenAI Codex**. It shows your 5-hour and weekly usage, when each limit resets, and which account is active. It also switches Claude Code accounts for you, by hand or automatically, using [claude-swap](https://github.com/realiti4/claude-swap).
+Waxwane is a macOS menu bar app that shows how much of your AI coding limits you've used, across every account you have, in one place. It covers **Claude Code** and **OpenAI Codex**. It shows your 5-hour and weekly usage, when each limit resets, and which account is active. It switches Codex accounts manually and Claude Code accounts manually or automatically using [claude-swap](https://github.com/realiti4/claude-swap).
 
 ![The Orbit panel design](designs/waxwane-orbit.svg)
 
-<sub>The Orbit design reference. In the app, Codex rows have no Switch button, because Codex accounts are monitored only.</sub>
+<sub>The Orbit design reference.</sub>
 
 ## Contents
 
@@ -35,7 +35,7 @@ Waxwane is a macOS menu bar app that shows how much of your AI coding limits you
   - live countdowns and the actual reset times ("Resets in 3d 6h · Mon 9:00 AM")
   - Codex reset credits, Claude extra usage, and Claude per-model weekly limits when your plan has them
 - **Claude Code account switching.** Switch to a specific account, rotate to the next one, or pick the best one available. Turn on auto-switch and claude-swap moves you to another account when the active one passes your threshold.
-- **Several Codex accounts.** Monitor your main Codex sign-in plus as many extra ChatGPT accounts as you like.
+- **Codex account switching.** Monitor and manually switch between your main Codex sign-in and extra ChatGPT accounts.
 - **claude-swap management.** Waxwane detects claude-swap, installs it, tells you when an update is out, and upgrades it when you ask.
 - **Honest numbers.** Waxwane shows the last known values the moment it launches, labelled with their age, then replaces them as live readings arrive. Old or failing readings are marked; they never pass for fresh ones.
 
@@ -89,7 +89,7 @@ Waxwane has no Dock icon. Look for the moon in the menu bar.
 
 ## How it works
 
-Waxwane is the interface. It never talks to Anthropic or OpenAI directly, and it never handles your login tokens. Each agent's own tooling does the real work:
+Waxwane is the interface. It doesn't talk to Anthropic or OpenAI directly. The agents' own tooling reads usage; Waxwane exchanges local Codex credentials when you switch accounts:
 
 ```
             ┌─────────── Waxwane (menu bar + Orbit panel) ───────────┐
@@ -97,7 +97,7 @@ Waxwane is the interface. It never talks to Anthropic or OpenAI directly, and it
    cswap list/switch/add --json                       codex app-server (JSON-RPC)
    cswap auto --json (auto-switch)                    one per Codex home
             │                                                        │
-       claude-swap  ──►  Claude Code accounts       ~/.codex (main, read-only)
+       claude-swap  ──►  Claude Code accounts       ~/.codex (active sign-in)
                                                     Waxwane's private Codex homes
 ```
 
@@ -115,14 +115,14 @@ Claude doesn't publish reset credits anywhere claude-swap can read them, so for 
 
 Codex usage comes from `codex app-server`, Codex's own JSON-RPC interface (`account/read` and `account/rateLimits/read`). Waxwane uses it two ways:
 
-- **Your main account** is whatever Codex is signed into in `~/.codex`. Waxwane reads it as-is and never copies, moves or writes anything there. If Codex needs to refresh its login, Codex does that itself.
-- **Extra accounts** each get their own private Codex home inside Waxwane's folder. Waxwane always runs Codex with `CODEX_HOME` set to that home, so these sign-ins never touch your main one.
+- **Your main account** is the account Codex is signed into in `~/.codex`. Codex handles refreshing its login.
+- **Extra accounts** each get a private Codex home inside Waxwane's folder. Waxwane runs Codex with `CODEX_HOME` set to that home to read their usage.
 
 The 5-hour and weekly windows are matched by their duration, and available reset credits are shown with their expiry. Background refreshes skip the credit details to stay light. A full read happens whenever you open the panel.
 
 If `codex app-server` fails for the main account, Waxwane falls back to the newest usage record in Codex's session logs (`~/.codex/sessions`). That reading is labelled as coming from the session log, along with its age.
 
-Codex accounts are monitor-only. Waxwane doesn't switch Codex accounts.
+To switch, quit Codex and close all Codex terminal and editor sessions, click **Switch** on the account, then reopen Codex after the switch finishes. Waxwane cannot stop an already-running client from refreshing a login during the switch; that can sign the account out. Waxwane exchanges the ChatGPT credentials in the active and selected private homes, along with the account labels. It supports file-based credentials and direct macOS Keychain entries. A switch is refused if it would move a Keychain-only credential into a file-backed home. It pauses its own Codex reads, takes Codex authentication locks, and verifies the accounts before and after switching. macOS may ask you to allow Keychain access. If a home has conflicting file and Keychain copies, Waxwane stops rather than guessing which is current. Codex’s separate encrypted-secrets and ephemeral backends are not supported. An interrupted switch can be recovered in Settings → Codex accounts after closing all Codex sessions; a running session can also sign an account out during recovery, so reopen Codex only after recovery finishes; recovery stops if the credentials changed in the meantime.
 
 ## claude-swap
 
@@ -175,7 +175,7 @@ To manage an account, use the **•••** menu on the active account's card: R
 
 Waxwane won't add the same account twice. If you sign in as your main Codex account, or one you've already added, it discards the new home and explains why: the same login in two places ends up signing one of them out. If your main `~/.codex` later becomes an account you also added, that row asks you to remove the extra copy.
 
-Rename or remove extra Codex accounts in Settings → Codex accounts. Removing one deletes its private home. Your main `~/.codex` is never removed.
+Rename or remove inactive Codex accounts in Settings → Codex accounts. Removing one deletes its private home. Your main `~/.codex` is never removed.
 
 ## The menu bar and the Orbit panel
 
@@ -269,8 +269,8 @@ Your settings and Codex accounts live outside the app bundle, so they carry over
 
 ## Privacy and safety
 
-- **Your logins stay with their owners.** Claude Code, claude-swap and Codex rotate their refresh tokens every time they refresh, so a second holder of the same token gets someone signed out. Waxwane never reads, copies, refreshes or writes those tokens. It asks claude-swap and Codex for numbers and leaves the logins to them.
-- **Your folders stay untouched.** Waxwane never writes to `~/.codex`, `~/.claude*` or `~/.claude-swap-backup`. On first launch it only reads claude-swap's menu bar settings from `~/.claude-swap-backup/menubar_settings.json`.
+- **Credential handling.** Claude Code and claude-swap manage their own credentials. For Codex switching, Waxwane exchanges credentials stored in files or direct Keychain entries; credential files are written with mode 0600. Recovery records containing Keychain credentials stay in the Keychain. Codex itself refreshes its tokens. Close running Codex clients before switching so they do not refresh a credential during the exchange.
+- **Your folders.** Switching can change `~/.codex/auth.json` and creates or uses `~/.codex/auth.lock` to coordinate credential writes. Waxwane does not change `~/.claude*` or `~/.claude-swap-backup`. On first launch it reads claude-swap's menu bar settings from `~/.claude-swap-backup/menubar_settings.json`.
 - **Two network calls of its own:** the daily claude-swap version check on PyPI, and the daily Waxwane update check on GitHub (plus the download when you install an update). claude-swap and Codex make their own requests to Anthropic and OpenAI, the same as when you use them in a terminal.
 - **Updates are signed.** Sparkle installs an update only when it's signed with Waxwane's release key, whose public half is built into the app.
 - **No sandbox.** Waxwane has to run `cswap`, `uv` and `codex` and read `~/.codex`, which the App Sandbox doesn't allow. The Hardened Runtime stays on.
@@ -287,6 +287,7 @@ Everything is in `~/Library/Application Support/Waxwane/`:
 | `codex-accounts.json` | Your extra Codex accounts and their display names |
 | `codex-homes/<id>/` | Each extra Codex account's private home (folder mode 0700) |
 | `codex-pending.json` | Tracks Codex sign-ins that are still in progress, so one interrupted partway is cleaned up later |
+| `codex-homes/<id>/switch-journal.json` | Recovery data for an interrupted file switch, or a reference to a Keychain recovery record for a Keychain switch |
 | `cswap-auto.pid` | The running auto-switch engine, so an engine left behind by a crash is stopped at the next launch |
 | `instance.lock` | Makes sure only one copy of Waxwane runs at a time |
 

@@ -27,7 +27,7 @@ import Testing
         rpc: FakeCodexRPC,
         main: FakeCodexRPC = FakeCodexRPC(account: CodexEnrollerTests.accountJSON("main@example.com"))
     ) -> (CodexEnroller, CodexHomeStore, FakeRunner) {
-        let store = CodexHomeStore(root: root)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
         let runner = FakeRunner { _ in ProcessResult(exitCode: exitCode, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
             store: store, runner: runner, locator: locator, connector: { home in home == nil ? main : rpc })
@@ -175,7 +175,7 @@ import Testing
         let rpc = FakeCodexRPC(account: Self.accountJSON("new@example.com"))
         let (enroller, _, _) = makeEnroller(root: root, rpc: rpc)
         _ = try await enroller.enroll(displayName: nil, knownEmails: [])
-        #expect(await CodexHomeStore(root: root).extraEmails() == ["new@example.com"])
+        #expect(await CodexHomeStore(root: root, keychain: FakeCodexKeychain()).extraEmails() == ["new@example.com"])
     }
 
     /// With no name given, the spec §8.4 default applies: workspace name, else the email name.
@@ -191,7 +191,7 @@ import Testing
 
     /// A connection to the new home that can't be opened fails the enrolment and removes the home.
     @Test func connectorFailureCleansUp() async throws {
-        let store = CodexHomeStore(root: root)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
         let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
         let enroller = CodexEnroller(
             store: store, runner: runner, locator: FakeLocator(),

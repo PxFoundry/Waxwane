@@ -6,17 +6,20 @@ public actor CodexEnroller {
     private let runner: any ProcessRunning
     private let locator: any ExecutableLocating
     private let connector: CodexConnector
+    private let gate: CodexAccessGate?
 
     public init(
         store: CodexHomeStore,
         runner: any ProcessRunning,
         locator: any ExecutableLocating,
-        connector: @escaping CodexConnector
+        connector: @escaping CodexConnector,
+        gate: CodexAccessGate? = nil
     ) {
         self.store = store
         self.runner = runner
         self.locator = locator
         self.connector = connector
+        self.gate = gate
     }
 
     /// Runs `codex login` in a new private home and lists the home once it's confirmed to be a new account.
@@ -32,6 +35,20 @@ public actor CodexEnroller {
     ///   main account can't be read, `.loginCancelled` if login exits non-zero, and `CancellationError`
     ///   if the task is cancelled, which also stops `codex login`. Any failure removes the new home.
     public func enroll(displayName: String?, knownEmails: Set<String>) async throws -> Account {
+        await gate?.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.requireNoPendingSwitch()
+            let result = try await enrollUnlocked(displayName: displayName, knownEmails: knownEmails)
+            await gate?.release()
+            return result
+        } catch {
+            await gate?.release()
+            throw error
+        }
+    }
+
+    private func enrollUnlocked(displayName: String?, knownEmails: Set<String>) async throws -> Account {
         guard let codex = await locator.locate(.codex) else {
             throw WaxwaneError.executableNotFound("codex")
         }

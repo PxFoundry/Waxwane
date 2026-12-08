@@ -36,6 +36,7 @@ public final class SettingsViewModel {
     }
     private var thresholdRead = ThresholdRead.loading
     public private(set) var codexHomes: [CodexHome] = []
+    public private(set) var codexRecoveryNeeded = false
     /// A readable message for the last failed change, cleared when the next change starts.
     public var errorMessage: String?
     /// Start at login is registered but waits for the user to allow it in System Settings.
@@ -46,6 +47,7 @@ public final class SettingsViewModel {
     private let autoSwitch: AutoSwitchHost
     private let coordinator: UsageCoordinator
     private let codexStore: CodexHomeStore
+    private let codexSwitcher: CodexSwitcher?
     private let loginItem: any LoginItemControlling
     /// The most recent save; each save waits for the one before it.
     @ObservationIgnored private var lastSave: Task<Void, Never>?
@@ -60,7 +62,8 @@ public final class SettingsViewModel {
         autoSwitch: AutoSwitchHost,
         coordinator: UsageCoordinator,
         codexStore: CodexHomeStore,
-        loginItem: any LoginItemControlling
+        loginItem: any LoginItemControlling,
+        codexSwitcher: CodexSwitcher? = nil
     ) {
         self.store = store
         self.settings = initial
@@ -69,6 +72,7 @@ public final class SettingsViewModel {
         self.coordinator = coordinator
         self.codexStore = codexStore
         self.loginItem = loginItem
+        self.codexSwitcher = codexSwitcher
     }
 
     /// For the Settings window opening: shows whether Waxwane really starts at login, then loads the
@@ -77,6 +81,7 @@ public final class SettingsViewModel {
         reconcileStartAtLogin()
         await readThreshold()
         codexHomes = await codexStore.homes()
+        codexRecoveryNeeded = await codexStore.hasPendingSwitch()
     }
 
     // MARK: Settings
@@ -214,22 +219,43 @@ public final class SettingsViewModel {
 
     // MARK: Codex accounts
 
+    public func recoverCodexSwitch() async {
+        errorMessage = nil
+        do {
+            guard let codexSwitcher else { return }
+            try await codexSwitcher.recover()
+            codexHomes = await codexStore.homes()
+            codexRecoveryNeeded = await codexStore.hasPendingSwitch()
+            await coordinator.refresh(detail: .full, afterChange: true)
+        } catch {
+            errorMessage = userMessage(for: error)
+        }
+    }
+
     /// A blank name clears the name.
-    public func renameCodex(id: String, to name: String) async {
+    public func renameCodex(id: String, to name: String, expected: CodexHome? = nil) async {
         errorMessage = nil
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try await codexStore.rename(id: id, to: trimmed.isEmpty ? nil : trimmed)
+            if let codexSwitcher {
+                try await codexSwitcher.rename(id: id, to: trimmed.isEmpty ? nil : trimmed, expected: expected)
+            } else {
+                try await codexStore.rename(id: id, to: trimmed.isEmpty ? nil : trimmed, expected: expected)
+            }
         } catch {
             errorMessage = userMessage(for: error)
         }
         codexHomes = await codexStore.homes()
     }
 
-    public func removeCodex(id: String) async {
+    public func removeCodex(id: String, expected: CodexHome? = nil) async {
         errorMessage = nil
         do {
-            try await codexStore.remove(id: id)
+            if let codexSwitcher {
+                try await codexSwitcher.remove(id: id, expected: expected)
+            } else {
+                try await codexStore.remove(id: id, expected: expected)
+            }
         } catch {
             errorMessage = userMessage(for: error)
         }

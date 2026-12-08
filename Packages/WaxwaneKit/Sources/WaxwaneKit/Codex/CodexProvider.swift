@@ -10,11 +10,13 @@ public struct CodexProvider: UsageProvider {
     private let store: CodexHomeStore
     private let connector: CodexConnector
     private let rollout: CodexRolloutReader
+    private let gate: CodexAccessGate?
 
-    public init(store: CodexHomeStore, connector: @escaping CodexConnector, rollout: CodexRolloutReader) {
+    public init(store: CodexHomeStore, connector: @escaping CodexConnector, rollout: CodexRolloutReader, gate: CodexAccessGate? = nil) {
         self.store = store
         self.connector = connector
         self.rollout = rollout
+        self.gate = gate
     }
 
     private enum Outcome: Sendable {
@@ -29,6 +31,20 @@ public struct CodexProvider: UsageProvider {
     /// - Throws: `CancellationError` when the task is cancelled; a cancelled read says nothing about
     ///   Codex, so it isn't reported as a failure.
     public func accounts(detail: FetchDetail) async throws -> [Account] {
+        await gate?.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.requireNoPendingSwitch()
+            let result = try await readAccounts(detail: detail)
+            await gate?.release()
+            return result
+        } catch {
+            await gate?.release()
+            throw error
+        }
+    }
+
+    private func readAccounts(detail: FetchDetail) async throws -> [Account] {
         let homes = await store.homes()
         var outcomes = [Outcome?](repeating: nil, count: homes.count)
         try await withThrowingTaskGroup(of: (Int, Outcome).self) { group in
@@ -99,7 +115,7 @@ public struct CodexProvider: UsageProvider {
             displayName: displayName(home: home, account: account),
             email: email,
             isActive: home.isMain,
-            canSwitch: false,
+            canSwitch: !home.isMain && UUID(uuidString: home.id) != nil && email != nil && !isDuplicate,
             status: isDuplicate ? .duplicateOfMain : .ok,
             windows: [limits?.rateLimits.primary, limits?.rateLimits.secondary].compactMap { $0.map(window) },
             resetCredits: credits,

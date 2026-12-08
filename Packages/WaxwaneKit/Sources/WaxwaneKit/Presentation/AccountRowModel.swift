@@ -58,8 +58,7 @@ public struct AccountRowModel: Identifiable, Equatable, Sendable {
             creditsChip: a.resetCredits?.chip,
             creditsExpiry: a.resetCredits?.expiryText(formatter: formatter, now: now),
             statusNote: a.statusNote(now: now),
-            // Codex accounts are never switched from Waxwane (spec §8.2).
-            showsSwitch: a.agent == .claudeCode && a.canSwitch && !a.isActive && !a.isDisabled,
+            showsSwitch: a.canSwitch && !a.isActive && !a.isDisabled,
             isDimmed: a.isDisabled,
             pausedTag: a.isDisabled ? "Paused" : nil)
     }

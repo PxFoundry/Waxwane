@@ -7,9 +7,12 @@ import Observation
 public final class OrbitViewModel {
     /// A readable message for the last failed action, cleared when the next action starts.
     public var actionError: String?
+    private var switchingCodex = false
 
     private let coordinator: UsageCoordinator
     private let actions: (any ClaudeAccountActions)?
+    private let codexSwitcher: CodexSwitcher?
+    private let onCodexChanged: @MainActor () async -> Void
     private let autoSwitch: AutoSwitchHost
     private let settings: @MainActor () -> WaxwaneSettings
     private let updateSettings: @MainActor ((inout WaxwaneSettings) -> Void) -> Void
@@ -32,10 +35,14 @@ public final class OrbitViewModel {
         claudeSwapState: @escaping @MainActor () -> ClaudeSwapInstallState?,
         updateAvailable: @escaping @MainActor () -> String?,
         appUpdateBadge: @escaping @MainActor () -> String? = { nil },
+        codexSwitcher: CodexSwitcher? = nil,
+        onCodexChanged: @escaping @MainActor () async -> Void = {},
         now: @escaping () -> Date = Date.init
     ) {
         self.coordinator = coordinator
         self.actions = actions
+        self.codexSwitcher = codexSwitcher
+        self.onCodexChanged = onCodexChanged
         self.autoSwitch = autoSwitch
         self.settings = settings
         self.updateSettings = updateSettings
@@ -125,6 +132,24 @@ public final class OrbitViewModel {
     }
 
     public func switchTo(_ id: AccountID) async {
+        if let account = accounts.first(where: { $0.id == id }), account.agent == .codex {
+            guard !switchingCodex else { return }
+            actionError = nil
+            guard let switcher = codexSwitcher, account.canSwitch, id.rawValue.hasPrefix("codex:") else {
+                actionError = "This Codex account cannot be switched"
+                return
+            }
+            switchingCodex = true
+            defer { switchingCodex = false }
+            do {
+                try await switcher.switchTo(id: String(id.rawValue.dropFirst("codex:".count)))
+                await onCodexChanged()
+                await coordinator.refresh(detail: .full, afterChange: true)
+            } catch {
+                actionError = userMessage(for: error)
+            }
+            return
+        }
         await perform(on: id) { try await $0.switchTo(number: $1) }
     }
 

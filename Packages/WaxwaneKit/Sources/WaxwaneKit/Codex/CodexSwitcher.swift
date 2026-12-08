@@ -1,0 +1,106 @@
+import Foundation
+
+/// Coordinates account changes with Waxwane's Codex reads.
+public struct CodexSwitcher: Sendable {
+    private let store: CodexHomeStore
+    private let gate: CodexAccessGate
+    private let connector: CodexConnector
+    private let mainDirectory: URL
+
+    public init(store: CodexHomeStore, gate: CodexAccessGate, connector: @escaping CodexConnector, mainDirectory: URL) {
+        self.store = store
+        self.gate = gate
+        self.connector = connector
+        self.mainDirectory = mainDirectory
+    }
+
+    public func switchTo(id: String) async throws {
+        await gate.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.requireNoPendingSwitch()
+            let homes = await store.homes()
+            guard let main = homes.first, let selected = homes.first(where: { $0.id == id && !$0.isMain }),
+                  let expectedMain = main.email, let expectedSelected = selected.email else {
+                throw WaxwaneError.commandFailed(command: "Codex", message: "Refresh both accounts before switching.")
+            }
+            let selectedDirectory = await store.directory(for: selected)
+            let activeEmail = try await email(home: nil)
+            let selectedEmail = try await email(home: selectedDirectory)
+            guard activeEmail?.lowercased() == expectedMain.lowercased(),
+                  selectedEmail?.lowercased() == expectedSelected.lowercased() else {
+                throw WaxwaneError.commandFailed(command: "Codex", message: "Account sign-ins changed. Refresh before switching.")
+            }
+            try await store.switchAccount(id: id, mainDirectory: mainDirectory, deferCommit: true)
+            // Codex can choose another credential backend despite files or direct Keychain items
+            // existing. Confirm what fresh Codex processes actually read before reporting success.
+            do {
+                let newActive = try await email(home: nil)
+                let newSaved = try await email(home: selectedDirectory)
+                guard newActive?.lowercased() == expectedSelected.lowercased(),
+                      newSaved?.lowercased() == expectedMain.lowercased() else {
+                    throw WaxwaneError.commandFailed(command: "Codex", message: "Codex used a different credential store.")
+                }
+            } catch {
+                do {
+                    try await store.recoverPendingSwitches(mainDirectory: mainDirectory)
+                } catch {
+                    throw WaxwaneError.commandFailed(command: "Codex", message: "Couldn't verify or restore the switch. Check both Codex accounts before using them.")
+                }
+                throw WaxwaneError.commandFailed(command: "Codex", message: "Codex couldn't verify the switched accounts; the previous credentials were restored.")
+            }
+            try await store.finishSwitch(id: id, mainDirectory: mainDirectory)
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    public func recover() async throws {
+        await gate.acquire()
+        do {
+            try await store.recoverPendingSwitches(mainDirectory: mainDirectory)
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    public func remove(id: String, expected: CodexHome?) async throws {
+        await gate.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.remove(id: id, expected: expected)
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    public func rename(id: String, to name: String?, expected: CodexHome?) async throws {
+        await gate.acquire()
+        do {
+            try Task.checkCancellation()
+            try await store.rename(id: id, to: name, expected: expected)
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    private func email(home: URL?) async throws -> String? {
+        let client = try await connector(home)
+        do {
+            let result: CodexAccountRead = try await client.call("account/read", params: EmptyParams())
+            await client.close()
+            return result.account?.email
+        } catch {
+            await client.close()
+            throw error
+        }
+    }
+}

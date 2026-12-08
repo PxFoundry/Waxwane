@@ -29,6 +29,7 @@ struct OrbitPanel: View {
 
     /// Measured heights: the parts around the account list, and the first `visibleRowLimit` rows. Nil
     /// until measured, when the estimates below stand in.
+    @State private var switchingCodex: AccountRowModel?
     @State private var topHeight: CGFloat?
     @State private var visibleRowsHeight: CGFloat?
     @State private var footerHeight: CGFloat?
@@ -48,6 +49,14 @@ struct OrbitPanel: View {
         .frame(width: Self.width)
         .background(Theme.panelBackground)
         .preferredColorScheme(.dark)
+        .alert("Switch Codex account?", isPresented: Binding(
+            get: { switchingCodex != nil }, set: { if !$0 { switchingCodex = nil } }), presenting: switchingCodex
+        ) { row in
+            Button("Switch") { Task { await model.switchTo(row.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Quit Codex and close all Codex terminal and editor sessions before switching. A running session can refresh a login during the switch and sign an account out. Reopen Codex after the switch finishes.")
+        }
     }
 
     private var content: some View {
@@ -231,7 +240,11 @@ struct OrbitPanel: View {
     private func accountRow(_ row: AccountRowModel) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             AccountRow(row: row) {
-                Task { await model.switchTo(row.id) }
+                if row.id.rawValue.hasPrefix("codex:") {
+                    switchingCodex = row
+                } else {
+                    Task { await model.switchTo(row.id) }
+                }
             }
             .padding(.top, 15)
             .padding(.bottom, 11)

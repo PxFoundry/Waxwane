@@ -79,11 +79,13 @@ import WaxwaneKit
                 spawner: runner, codex: codex, codexHome: codexHome,
                 environment: locator.childEnvironment, clientVersion: WaxwaneKit.version)
         }
+        let codexGate = CodexAccessGate()
         let codex = CodexProvider(
             store: codexStore,
             connector: connector,
-            rollout: CodexRolloutReader(sessionsDirectory: home.appending(path: ".codex/sessions")))
-        let enroller = CodexEnroller(store: codexStore, runner: runner, locator: locator, connector: connector)
+            rollout: CodexRolloutReader(sessionsDirectory: home.appending(path: ".codex/sessions")), gate: codexGate)
+        let codexSwitcher = CodexSwitcher(store: codexStore, gate: codexGate, connector: connector, mainDirectory: home.appending(path: ".codex"))
+        let enroller = CodexEnroller(store: codexStore, runner: runner, locator: locator, connector: connector, gate: codexGate)
 
         let coordinator = UsageCoordinator(
             providers: [claude, codex], cache: SnapshotCache(url: root.appending(path: "snapshot.json")))
@@ -129,7 +131,8 @@ import WaxwaneKit
             autoSwitch: autoSwitch,
             coordinator: coordinator,
             codexStore: codexStore,
-            loginItem: loginItem)
+            loginItem: loginItem,
+            codexSwitcher: codexSwitcher)
         settingsReference.model = settings
 
         let appUpdater = SparkleUpdater()
@@ -150,7 +153,9 @@ import WaxwaneKit
             updateSettings: { settings.update($0) },
             claudeSwapState: { claudeSwapStatus.installState },
             updateAvailable: { claudeSwapStatus.updateAvailable },
-            appUpdateBadge: { appUpdater.status.badgeText })
+            appUpdateBadge: { appUpdater.status.badgeText },
+            codexSwitcher: codexSwitcher,
+            onCodexChanged: { await settings.reload() })
         self.addAccount = AddAccountViewModel(actions: claude, enroller: enroller, coordinator: coordinator)
 
         stopAutoSwitchOnTermination()

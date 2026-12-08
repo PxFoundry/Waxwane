@@ -1,7 +1,7 @@
 import SwiftUI
 import WaxwaneKit
 
-/// One row under "Other accounts". Only Claude rows offer "Switch ›" (spec §8.2, D5).
+/// One row under "Other accounts".
 struct AccountRow: View {
     var row: AccountRowModel
     var onSwitch: () -> Void

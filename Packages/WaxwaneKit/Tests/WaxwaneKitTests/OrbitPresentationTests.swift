@@ -241,9 +241,9 @@ import Testing
         #expect(row(a).usageLine == "5h 0% used · Weekly 33% used")
     }
 
-    @Test func codexRowNeverShowsSwitch() {
+    @Test func switchableCodexRowShowsSwitch() {
         #expect(!row(codex(.codexMain)).showsSwitch)
-        #expect(!row(codex(.codex(homeID: "x"), canSwitch: true)).showsSwitch)
+        #expect(row(codex(.codex(homeID: "x"), canSwitch: true)).showsSwitch)
     }
 
     @Test func activeOrUnswitchableClaudeRowHidesSwitch() {
