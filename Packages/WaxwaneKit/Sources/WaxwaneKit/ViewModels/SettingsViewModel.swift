@@ -232,6 +232,20 @@ public final class SettingsViewModel {
         }
     }
 
+    /// Drops the recovery data of an interrupted switch, keeping the Codex credentials as they are now.
+    public func discardCodexRecovery() async {
+        errorMessage = nil
+        do {
+            guard let codexSwitcher else { return }
+            try await codexSwitcher.discardRecovery()
+        } catch {
+            errorMessage = userMessage(for: error)
+        }
+        codexHomes = await codexStore.homes()
+        codexRecoveryNeeded = await codexStore.hasPendingSwitch()
+        await coordinator.refresh(detail: .full, afterChange: true)
+    }
+
     /// A blank name clears the name.
     public func renameCodex(id: String, to name: String, expected: CodexHome? = nil) async {
         errorMessage = nil

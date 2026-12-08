@@ -132,10 +132,16 @@ public final class OrbitViewModel {
     }
 
     public func switchTo(_ id: AccountID) async {
-        if let account = accounts.first(where: { $0.id == id }), account.agent == .codex {
+        // Routed on the id, not the snapshot, so a Codex account that has since left the snapshot
+        // never reaches the claude-swap path.
+        if id.rawValue.hasPrefix("codex:") {
             guard !switchingCodex else { return }
             actionError = nil
-            guard let switcher = codexSwitcher, account.canSwitch, id.rawValue.hasPrefix("codex:") else {
+            guard let account = accounts.first(where: { $0.id == id && $0.agent == .codex }) else {
+                actionError = "That Codex account is no longer listed. Refresh and try again."
+                return
+            }
+            guard let switcher = codexSwitcher, account.canSwitch else {
                 actionError = "This Codex account cannot be switched"
                 return
             }
@@ -147,6 +153,8 @@ public final class OrbitViewModel {
                 await coordinator.refresh(detail: .full, afterChange: true)
             } catch {
                 actionError = userMessage(for: error)
+                // A failed switch may leave recovery data; let an open Settings window offer it.
+                await onCodexChanged()
             }
             return
         }

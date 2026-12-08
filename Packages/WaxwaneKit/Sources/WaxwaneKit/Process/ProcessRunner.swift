@@ -371,12 +371,20 @@ private final class Child: @unchecked Sendable {
         }
     }
 
+    /// Waits for the child to exit and, for a stopped process group, for the group to empty. A group
+    /// member that outlives SIGKILL (stuck in uninterruptible I/O, say) is given up on after the kill
+    /// grace plus a few seconds, so a caller never waits forever.
     func waitForShutdown() async {
         _ = await waitForExit()
         guard stopsProcessGroup else { return }
+        let deadline = ContinuousClock.now + signals.killGrace + .seconds(5)
         while true {
             forgetGroupIfEmpty()
             if group.withLock({ $0 }) == nil { return }
+            if ContinuousClock.now >= deadline {
+                group.withLock { $0 = nil }
+                return
+            }
             // Shutdown must finish even if the caller's task has been cancelled.
             await withCheckedContinuation { continuation in
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { continuation.resume() }

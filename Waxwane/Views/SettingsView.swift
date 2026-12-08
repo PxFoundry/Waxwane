@@ -10,6 +10,7 @@ struct SettingsView: View {
     var appUpdate: AppUpdateStatus
 
     @State private var confirmingRecovery = false
+    @State private var confirmingDiscard = false
     @State private var removing: CodexHome?
     /// The removal alert's title, set when it's presented and kept while it animates away.
     @State private var removingTitle = ""
@@ -60,6 +61,12 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Quit Codex and close all Codex terminal and editor sessions before recovery. A running session can refresh a login during recovery and sign an account out. Reopen Codex after recovery finishes.")
+        }
+        .alert("Discard recovery data?", isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive) { Task { await model.discardCodexRecovery() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keeps the Codex sign-ins as they are now and deletes Waxwane's copy of the credentials from before the switch. Use this when recovery can't restore the switch. Check both Codex accounts afterwards.")
         }
         .alert(
             "Rename account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
@@ -181,7 +188,10 @@ struct SettingsView: View {
         Section("Codex accounts") {
             if model.codexRecoveryNeeded {
                 Text("An interrupted Codex switch needs recovery.").foregroundStyle(Theme.attention)
-                Button("Recover switch…") { confirmingRecovery = true }
+                HStack {
+                    Button("Recover switch…") { confirmingRecovery = true }
+                    Button("Discard recovery data…") { confirmingDiscard = true }
+                }
             }
             let extras = model.codexHomes.filter { !$0.isMain }
             if extras.isEmpty {

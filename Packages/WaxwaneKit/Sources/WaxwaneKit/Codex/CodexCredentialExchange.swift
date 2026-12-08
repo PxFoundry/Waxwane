@@ -15,23 +15,71 @@ struct CodexCredentialExchange {
     let journal: URL
     let metadata: URL
 
-    /// Restores the pre-switch files after an interrupted exchange. An unexpected edit is never
-    /// overwritten: a client may have refreshed the credentials while Waxwane was not running.
+    /// Restores the pre-switch files after an interrupted exchange.
+    ///
+    /// A client may have refreshed either sign-in since the journal was written (Waxwane's own
+    /// verification starts Codex in both homes), so a slot may hold a newer copy of one of the two
+    /// accounts than the journal does; that newer copy is what's restored. Credentials for any other
+    /// account are never overwritten.
     func recover() throws {
         guard FileManager.default.fileExists(atPath: journal.path) else { return }
         let record = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: journal))
         let currentActive = try Data(contentsOf: active)
         let currentSaved = try Data(contentsOf: saved)
         let currentMetadata = try Data(contentsOf: metadata)
-        guard [record.active, record.saved].contains(currentActive),
-              [record.active, record.saved].contains(currentSaved),
+        let originals = [record.active, record.saved]
+        guard recognizes(currentActive, among: originals), recognizes(currentSaved, among: originals),
               [record.metadata, record.updatedMetadata].contains(currentMetadata) else {
             throw ExchangeError.credentialsChanged
         }
-        try write(record.active, to: active)
-        try write(record.saved, to: saved)
+        let current = [currentActive, currentSaved]
+        try write(restorable(original: record.active, current: current), to: active)
+        try write(restorable(original: record.saved, current: current), to: saved)
         try write(record.metadata, to: metadata)
         try FileManager.default.removeItem(at: journal)
+    }
+
+    /// Picks which journalled labels file (from before or after the switch) matches the accounts the
+    /// two homes hold now, given their emails (nil when unreadable). Nil keeps the current file.
+    typealias MetadataChooser = (_ candidates: [Data], _ activeEmail: String?, _ savedEmail: String?) -> Data?
+
+    /// Deletes the journal without restoring any credentials, keeping them as they are now. The labels
+    /// file is set to whichever journalled version `chooseMetadata` says matches those credentials.
+    func discard(choosingMetadata chooseMetadata: MetadataChooser) throws {
+        guard FileManager.default.fileExists(atPath: journal.path) else { return }
+        if let data = try? Data(contentsOf: journal),
+           let record = try? JSONDecoder().decode(Journal.self, from: data) {
+            let activeEmail = (try? Data(contentsOf: active)).flatMap { try? email($0) }
+            let savedEmail = (try? Data(contentsOf: saved)).flatMap { try? email($0) }
+            try writeMetadata(chooseMetadata([record.metadata, record.updatedMetadata], activeEmail, savedEmail))
+        }
+        try FileManager.default.removeItem(at: journal)
+    }
+
+    /// Writes `chosen` as the labels file unless it's nil or already current.
+    func writeMetadata(_ chosen: Data?) throws {
+        guard let chosen, (try? Data(contentsOf: metadata)) != chosen else { return }
+        try write(chosen, to: metadata)
+    }
+
+    /// Whether `current` is one of `originals`, or a refreshed copy of one of their accounts.
+    func recognizes(_ current: Data, among originals: [Data]) -> Bool {
+        if originals.contains(current) { return true }
+        guard let email = sameAccountKey(current) else { return false }
+        return originals.contains { sameAccountKey($0) == email }
+    }
+
+    /// The credentials to restore for the account `original` signed in: a current copy of that account,
+    /// preferring one that changed since the journal was written (a refresh rotates the refresh token,
+    /// so the journalled copy may no longer work), else `original` itself.
+    func restorable(original: Data, current: [Data]) -> Data {
+        guard let email = sameAccountKey(original) else { return original }
+        let same = current.filter { sameAccountKey($0) == email }
+        return same.first { $0 != original } ?? same.first ?? original
+    }
+
+    private func sameAccountKey(_ data: Data) -> String? {
+        (try? email(data))?.lowercased()
     }
 
     func exchange(updatedMetadata: Data, expectedActiveEmail: String? = nil, expectedSavedEmail: String? = nil,

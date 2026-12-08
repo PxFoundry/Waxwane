@@ -49,7 +49,17 @@ public struct CodexSwitcher: Sendable {
                 }
                 throw WaxwaneError.commandFailed(command: "Codex", message: "Codex couldn't verify the switched accounts; the previous credentials were restored.")
             }
-            try await store.finishSwitch(id: id, mainDirectory: mainDirectory)
+            do {
+                try await store.finishSwitch(id: id, mainDirectory: mainDirectory)
+            } catch {
+                // The switch was verified, so it's kept: never offer to undo it over a cleanup failure.
+                do {
+                    try await store.discardPendingSwitches(mainDirectory: mainDirectory)
+                } catch {
+                    throw WaxwaneError.commandFailed(command: "Codex",
+                        message: "The accounts were switched, but Waxwane couldn't clear its recovery data. Choose Discard recovery data in Settings.")
+                }
+            }
             await gate.release()
         } catch {
             await gate.release()
@@ -61,6 +71,18 @@ public struct CodexSwitcher: Sendable {
         try await gate.acquire()
         do {
             try await store.recoverPendingSwitches(mainDirectory: mainDirectory)
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    /// Drops interrupted-switch recovery data, keeping the Codex credentials as they are now.
+    public func discardRecovery() async throws {
+        try await gate.acquire()
+        do {
+            try await store.discardPendingSwitches(mainDirectory: mainDirectory)
             await gate.release()
         } catch {
             await gate.release()

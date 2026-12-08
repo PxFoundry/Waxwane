@@ -113,15 +113,43 @@ struct CodexMixedCredentialExchange {
         let currentActive = try readSlot(files.active, key: activeKey)
         let currentSaved = try readSlot(files.saved, key: savedKey)
         let currentMetadata = try Data(contentsOf: files.metadata)
-        guard compatible(currentActive, original: record.active, replacement: savedValue),
-              compatible(currentSaved, original: record.saved, replacement: activeValue),
+        let originals = [activeValue, savedValue]
+        guard compatible(currentActive, original: record.active, originals: originals),
+              compatible(currentSaved, original: record.saved, originals: originals),
               [record.metadata, record.updatedMetadata].contains(currentMetadata) else {
             throw CodexCredentialExchange.ExchangeError.credentialsChanged
         }
-        try restore(record.active, file: files.active, key: activeKey)
-        try restore(record.saved, file: files.saved, key: savedKey)
+        // A slot may hold a refreshed copy of either account; restore the newest copy of each.
+        let current = [currentActive.keychain, currentActive.file, currentSaved.keychain, currentSaved.file]
+            .compactMap { $0 }
+        try restore(record.active, value: files.restorable(original: activeValue, current: current),
+                    file: files.active, key: activeKey)
+        try restore(record.saved, value: files.restorable(original: savedValue, current: current),
+                    file: files.saved, key: savedKey)
         try files.write(record.metadata, to: files.metadata)
         try cleanup(marker)
+    }
+
+    /// Deletes the journal and Waxwane's Keychain recovery record without restoring anything, keeping
+    /// the credentials as they are now. For when recovery can't tell what to restore.
+    func discard(choosingMetadata chooseMetadata: CodexCredentialExchange.MetadataChooser) throws {
+        guard FileManager.default.fileExists(atPath: files.journal.path) else { return }
+        let data = try Data(contentsOf: files.journal)
+        guard let marker = try? JSONDecoder().decode(Marker.self, from: data) else {
+            try files.discard(choosingMetadata: chooseMetadata)
+            return
+        }
+        if UUID(uuidString: marker.keychainJournal) != nil {
+            // Best effort: a record that can't be read only means the labels stay as they are.
+            if let backup = try? keychain.read(service: CodexKeychainAddress.journalService, account: marker.keychainJournal),
+               let record = try? JSONDecoder().decode(Record.self, from: backup) {
+                let activeEmail = (try? readSlot(files.active, key: activeKey))?.value.flatMap { try? files.email($0) }
+                let savedEmail = (try? readSlot(files.saved, key: savedKey))?.value.flatMap { try? files.email($0) }
+                try files.writeMetadata(chooseMetadata([record.metadata, record.updatedMetadata], activeEmail, savedEmail))
+            }
+            try keychain.delete(service: CodexKeychainAddress.journalService, account: marker.keychainJournal)
+        }
+        try FileManager.default.removeItem(at: files.journal)
     }
 
     func finish() throws {
@@ -135,18 +163,6 @@ struct CodexMixedCredentialExchange {
             throw CodexCredentialExchange.ExchangeError.recoveryRequired
         }
         try cleanup(marker)
-    }
-
-    func verifyIdentities(active: String, saved: String) throws {
-        let first = try readSlot(files.active, key: activeKey)
-        let second = try readSlot(files.saved, key: savedKey)
-        try checkUnambiguous(first)
-        try checkUnambiguous(second)
-        guard let firstValue = first.value, let secondValue = second.value,
-              try files.email(firstValue)?.lowercased() == active.lowercased(),
-              try files.email(secondValue)?.lowercased() == saved.lowercased() else {
-            throw CodexCredentialExchange.ExchangeError.credentialsChanged
-        }
     }
 
     private func cleanup(_ marker: Marker) throws {
@@ -184,15 +200,19 @@ struct CodexMixedCredentialExchange {
         if slot.keychain != nil { try keychain.update(service: CodexKeychainAddress.service, account: key, data: replacement) }
     }
 
-    private func restore(_ slot: Slot, file: URL, key: String) throws {
-        if let value = slot.file { try files.write(value, to: file) }
-        if let value = slot.keychain { try keychain.update(service: CodexKeychainAddress.service, account: key, data: value) }
+    /// Writes `value` to the stores `slot` used before the switch.
+    private func restore(_ slot: Slot, value: Data, file: URL, key: String) throws {
+        if slot.file != nil { try files.write(value, to: file) }
+        if slot.keychain != nil { try keychain.update(service: CodexKeychainAddress.service, account: key, data: value) }
     }
 
-    private func compatible(_ current: Slot, original: Slot, replacement: Data) -> Bool {
+    /// The slot uses the same stores as before the switch, and each holds one of the two journalled
+    /// credentials or a refreshed copy of one of their accounts.
+    private func compatible(_ current: Slot, original: Slot, originals: [Data]) -> Bool {
         func matches(_ current: Data?, _ original: Data?) -> Bool {
-            guard let original else { return current == nil }
-            return current == original || current == replacement
+            guard original != nil else { return current == nil }
+            guard let current else { return false }
+            return files.recognizes(current, among: originals)
         }
         return matches(current.file, original.file) && matches(current.keychain, original.keychain)
     }

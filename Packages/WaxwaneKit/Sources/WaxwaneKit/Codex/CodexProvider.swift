@@ -45,7 +45,7 @@ public struct CodexProvider: UsageProvider {
     }
 
     private func readAccounts(detail: FetchDetail) async throws -> [Account] {
-        let homes = await store.homes()
+        var homes = await store.homes()
         var outcomes = [Outcome?](repeating: nil, count: homes.count)
         try await withThrowingTaskGroup(of: (Int, Outcome).self) { group in
             for (index, home) in homes.enumerated() {
@@ -64,6 +64,13 @@ public struct CodexProvider: UsageProvider {
             await store.rememberMainEmail(mainEmail)
         } else {
             mainEmail = await store.rememberedMainEmail()
+        }
+        // A switch uses the stored emails, so keep the extras' up to date from live reads.
+        for (index, home) in homes.enumerated() where !home.isMain {
+            if case .read(let account, _, _)? = outcomes[index], let email = account?.email {
+                await store.rememberExtraEmail(id: home.id, email: email)
+                homes[index].email = email
+            }
         }
         return zip(homes, outcomes).compactMap { home, outcome in
             switch outcome {
@@ -115,7 +122,8 @@ public struct CodexProvider: UsageProvider {
             displayName: displayName(home: home, account: account),
             email: email,
             isActive: home.isMain,
-            canSwitch: !home.isMain && UUID(uuidString: home.id) != nil && email != nil && !isDuplicate,
+            canSwitch: !home.isMain && UUID(uuidString: home.id) != nil && email != nil && home.email != nil
+                && !isDuplicate,
             status: isDuplicate ? .duplicateOfMain : .ok,
             windows: [limits?.rateLimits.primary, limits?.rateLimits.secondary].compactMap { $0.map(window) },
             resetCredits: credits,

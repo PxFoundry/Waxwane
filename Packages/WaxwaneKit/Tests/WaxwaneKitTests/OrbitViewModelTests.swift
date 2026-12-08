@@ -290,6 +290,13 @@ private final class RecordingClaudeActions: ClaudeAccountActions {
         #expect(actionEvents(h).isEmpty)
     }
 
+    @Test func codexAccountThatLeftTheSnapshotGetsACodexMessage() async {
+        let h = await makeHarness()
+        await h.model.switchTo(.codex(homeID: UUID().uuidString))
+        #expect(h.model.actionError == "That Codex account is no longer listed. Refresh and try again.")
+        #expect(actionEvents(h).isEmpty)
+    }
+
     @Test func missingClaudeSwapBlocksActions() async {
         let h = await makeHarness(actions: false)
         await h.model.switchTo(work)
