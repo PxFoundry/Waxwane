@@ -235,7 +235,7 @@ import Testing
     }
 
     /// Windows shorter than an hour, or not a whole number of hours, are labelled in minutes.
-    @Test(arguments: [(30, "30m"), (60, "1h"), (90, "90m"), (120, "2h")])
+    @Test(arguments: [(30, "30m"), (60, "1h"), (90, "90m"), (120, "2h"), (1440, "1d"), (43200, "30d"), (2160, "36h")])
     func scopedWindowLabels(minutes: Int, label: String) throws {
         let limits = try decode(CodexRateLimitsRead.self, #"""
             {"rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":\#(minutes),"resetsAt":1796508050}}}

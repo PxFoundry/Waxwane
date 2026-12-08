@@ -182,6 +182,7 @@ public struct CodexProvider: UsageProvider {
             switch window.windowDurationMins {
             case 300?: .fiveHour
             case 10080?: .weekly
+            case let minutes? where minutes >= 1440 && minutes % 1440 == 0: .scoped(name: "\(minutes / 1440)d")
             case let minutes? where minutes >= 60 && minutes % 60 == 0: .scoped(name: "\(minutes / 60)h")
             case let minutes?: .scoped(name: "\(minutes)m")
             case nil: .scoped(name: "?")

@@ -234,3 +234,21 @@ import Testing
         }
     }
 }
+
+@Suite struct CodexPrivateDirectoryTests {
+    private let temporary = TemporaryDirectories("waxwane-private-directory")
+
+    /// A root with no symlinks in its path, like Application Support. The temporary directory sits
+    /// behind /var -> /private/var, which hid a trailing-slash mismatch in the check.
+    @Test func homeUnderASymlinkFreeRootIsPrivate() async throws {
+        // Built like the app's root: Application Support has no symlinks and is marked a directory.
+        let resolved = try temporary.make().resolvingSymlinksInPath()
+        let root = URL(filePath: resolved.path(percentEncoded: false), directoryHint: .isDirectory)
+        let store = CodexHomeStore(root: root, keychain: FakeCodexKeychain())
+        let home = try await store.createPendingHome()
+        try await store.commit(home, displayName: nil, email: "two@example.com")
+        let directory = try #require(await store.directory(for: home))
+        try await store.remove(id: home.id)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+}

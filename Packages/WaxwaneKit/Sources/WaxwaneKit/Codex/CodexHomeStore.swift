@@ -418,10 +418,17 @@ public actor CodexHomeStore {
     private func validatePrivateDirectory(_ directory: URL) throws {
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
-              directory.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL
-                == homesDirectory.resolvingSymlinksInPath().standardizedFileURL else {
+              Self.canonicalPath(directory.resolvingSymlinksInPath().deletingLastPathComponent())
+                == Self.canonicalPath(homesDirectory.resolvingSymlinksInPath()) else {
             throw WaxwaneError.commandFailed(command: "Codex", message: "The saved Codex home is not a private directory.")
         }
+    }
+
+    /// A file path for comparison. URLs compare as strings, so `codex-homes/` (as a parent from
+    /// `deletingLastPathComponent()`) and `codex-homes` would otherwise differ.
+    private static func canonicalPath(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path(percentEncoded: false)
+        return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
     }
 
     private func save(_ homes: [CodexHome]) throws {

@@ -33,6 +33,7 @@ struct OrbitPanel: View {
     @State private var topHeight: CGFloat?
     @State private var visibleRowsHeight: CGFloat?
     @State private var footerHeight: CGFloat?
+    @State private var moreAccountsBelow = false
 
     /// Estimates for the first layout pass. The parts around the list are estimated on the high side
     /// (a hero card with a credits chip and extra lines is about 440 pt with the header); at worst the
@@ -183,7 +184,7 @@ struct OrbitPanel: View {
             Text("Other accounts")
                 .font(Theme.cardTitle)
                 .foregroundStyle(Theme.textPrimary)
-            // With more than fit, the count says the list scrolls.
+            // Show the total when the list exceeds its usual row limit.
             if model.rows.count > Self.visibleRowLimit {
                 Text("\(model.rows.count)")
                     .font(Theme.body)
@@ -223,15 +224,27 @@ struct OrbitPanel: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        // A permanent scroll bar (the system default with a mouse) would narrow the rows out of line
-        // with the header; the fade below says there's more instead.
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 1
+        } action: { _, hasMoreBelow in
+            moreAccountsBelow = hasMoreBelow
+        }
+        // Keep the rows aligned with the header; the hint below indicates overflow instead.
         .scrollIndicators(.never)
         .frame(height: min(height, rowsScreenLimit))
         .overlay(alignment: .bottom) {
-            // A hint that more accounts are below. It covers only the last row's bottom padding.
-            if !more.isEmpty {
+            if moreAccountsBelow {
                 LinearGradient(colors: [Theme.panelBackground.opacity(0), Theme.panelBackground], startPoint: .top, endPoint: .bottom)
                     .frame(height: Self.moreRowsFadeHeight)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if moreAccountsBelow {
+                Label("Scroll for more accounts", systemImage: "chevron.down")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .offset(y: 18)
                     .allowsHitTesting(false)
             }
         }
