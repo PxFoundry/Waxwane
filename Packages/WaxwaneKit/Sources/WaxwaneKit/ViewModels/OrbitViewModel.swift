@@ -151,6 +151,11 @@ public final class OrbitViewModel {
                 try await switcher.switchTo(id: String(id.rawValue.dropFirst("codex:".count)))
                 await onCodexChanged()
                 await coordinator.refresh(detail: .full, afterChange: true)
+            } catch let error as CodexSwitcher.DaemonRestartFailed {
+                // The accounts did switch; only the daemon restart failed.
+                actionError = userMessage(for: error)
+                await onCodexChanged()
+                await coordinator.refresh(detail: .full, afterChange: true)
             } catch {
                 actionError = userMessage(for: error)
                 // A failed switch may leave recovery data; let an open Settings window offer it.

@@ -6,12 +6,25 @@ public struct CodexSwitcher: Sendable {
     private let gate: CodexAccessGate
     private let connector: CodexConnector
     private let mainDirectory: URL
+    /// Restarts Codex's background daemon if it's running, so the sessions it serves use the new account.
+    private let restartDaemon: @Sendable () async throws -> Void
 
-    public init(store: CodexHomeStore, gate: CodexAccessGate, connector: @escaping CodexConnector, mainDirectory: URL) {
+    public init(store: CodexHomeStore, gate: CodexAccessGate, connector: @escaping CodexConnector, mainDirectory: URL,
+                restartDaemon: @escaping @Sendable () async throws -> Void = {}) {
         self.store = store
         self.gate = gate
         self.connector = connector
         self.mainDirectory = mainDirectory
+        self.restartDaemon = restartDaemon
+    }
+
+    /// The switch itself succeeded, but Codex's background daemon still has the old account.
+    public struct DaemonRestartFailed: LocalizedError {
+        public let underlying: String
+        public var errorDescription: String? {
+            "Switched accounts, but Codex's background server couldn't restart (\(underlying)), so sessions it "
+                + "serves still use the previous account. Run “codex app-server daemon restart” in Terminal."
+        }
     }
 
     public func switchTo(id: String) async throws {
@@ -64,6 +77,12 @@ public struct CodexSwitcher: Sendable {
         } catch {
             await gate.release()
             throw error
+        }
+        // The daemon keeps the sign-in it started with; restart it so new sessions use the new account.
+        do {
+            try await restartDaemon()
+        } catch {
+            throw DaemonRestartFailed(underlying: userMessage(for: error))
         }
     }
 

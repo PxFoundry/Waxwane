@@ -84,7 +84,10 @@ import WaxwaneKit
             store: codexStore,
             connector: connector,
             rollout: CodexRolloutReader(sessionsDirectory: home.appending(path: ".codex/sessions")), gate: codexGate)
-        let codexSwitcher = CodexSwitcher(store: codexStore, gate: codexGate, connector: connector, mainDirectory: home.appending(path: ".codex"))
+        let codexDaemon = CodexDaemon(runner: runner, locator: locator)
+        let codexSwitcher = CodexSwitcher(
+            store: codexStore, gate: codexGate, connector: connector, mainDirectory: home.appending(path: ".codex"),
+            restartDaemon: { _ = try await codexDaemon.restartIfRunning() })
         let enroller = CodexEnroller(store: codexStore, runner: runner, locator: locator, connector: connector, gate: codexGate)
 
         let coordinator = UsageCoordinator(
