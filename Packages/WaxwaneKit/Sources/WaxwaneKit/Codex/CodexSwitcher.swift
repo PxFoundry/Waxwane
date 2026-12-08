@@ -8,14 +8,33 @@ public struct CodexSwitcher: Sendable {
     private let mainDirectory: URL
     /// Restarts Codex's background daemon if it's running, so the sessions it serves use the new account.
     private let restartDaemon: @Sendable () async throws -> Void
+    /// Codex servers other apps run, which keep the old sign-in and which Waxwane can't restart.
+    private let otherCodexServers: @Sendable () -> [CodexServerScanner.Server]
 
     public init(store: CodexHomeStore, gate: CodexAccessGate, connector: @escaping CodexConnector, mainDirectory: URL,
-                restartDaemon: @escaping @Sendable () async throws -> Void = {}) {
+                restartDaemon: @escaping @Sendable () async throws -> Void = {},
+                otherCodexServers: @escaping @Sendable () -> [CodexServerScanner.Server] = { [] }) {
         self.store = store
         self.gate = gate
         self.connector = connector
         self.mainDirectory = mainDirectory
         self.restartDaemon = restartDaemon
+        self.otherCodexServers = otherCodexServers
+    }
+
+    /// Refuses while another app runs a Codex server: it would keep using the previous account.
+    static func refusal(for servers: [CodexServerScanner.Server]) -> WaxwaneError? {
+        guard !servers.isEmpty else { return nil }
+        let owners = Array(Set(servers.compactMap(\.owner))).sorted()
+        let message: String
+        if owners.isEmpty {
+            let pids = servers.map { String($0.pid) }.joined(separator: ", ")
+            message = "Another Codex process is running (pid \(pids)) and would keep using the current account. Close it, then switch."
+        } else {
+            let names = owners.joined(separator: " and ")
+            message = "Codex is running in \(names) and would keep using the current account. Close its Codex threads, then switch."
+        }
+        return .commandFailed(command: "Codex", message: message)
     }
 
     /// The switch itself succeeded, but Codex's background daemon still has the old account.
@@ -32,6 +51,7 @@ public struct CodexSwitcher: Sendable {
         do {
             try Task.checkCancellation()
             try await store.requireNoPendingSwitch()
+            if let refusal = Self.refusal(for: otherCodexServers()) { throw refusal }
             let homes = await store.homes()
             guard let main = homes.first, let selected = homes.first(where: { $0.id == id && !$0.isMain }),
                   let expectedMain = main.email, let expectedSelected = selected.email else {
